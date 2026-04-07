@@ -81,7 +81,7 @@ func BenchmarkBoostedFeed(b *testing.B) {
 	// Standard Go benchmark (mean ns/op)
 	b.Run("mean", func(b *testing.B) {
 		for i := 0; i < b.N; i++ {
-			ids, err := app.GetBoostedFeedPostIDs(userID, false, 50, 0)
+			ids, err := app.GetBoostedFeedPostIDs(userID, 50, 0)
 			if err != nil {
 				b.Fatal(err)
 			}
@@ -95,7 +95,7 @@ func BenchmarkBoostedFeed(b *testing.B) {
 		durations := make([]time.Duration, samples)
 		for i := 0; i < samples; i++ {
 			start := time.Now()
-			_, err := app.GetBoostedFeedPostIDs(userID, false, 50, 0)
+			_, err := app.GetBoostedFeedPostIDs(userID, 50, 0)
 			durations[i] = time.Since(start)
 			if err != nil {
 				b.Fatal(err)

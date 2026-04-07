@@ -100,8 +100,8 @@ func (app *App) handleTimeline(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Boosted / Top feed modes
-	if mode == "boosted" || mode == "top" {
+	// Boosted / Top feed modes (latest tab only — following stays chronological)
+	if (mode == "boosted" || mode == "top") && activeTab != "following" {
 		page, _ := strconv.Atoi(r.URL.Query().Get("page"))
 		if page < 0 {
 			page = 0
@@ -110,15 +110,10 @@ func (app *App) handleTimeline(w http.ResponseWriter, r *http.Request) {
 
 		var ids []int64
 		var err error
-		following := activeTab == "following" && uid > 0
 		if mode == "top" {
-			var followUID int64
-			if following {
-				followUID = uid
-			}
-			ids, err = app.GetTopFeedPostIDs(followUID, pageSize+1, page*pageSize)
+			ids, err = app.GetTopFeedPostIDs(pageSize+1, page*pageSize)
 		} else {
-			ids, err = app.GetBoostedFeedPostIDs(uid, following, pageSize+1, page*pageSize)
+			ids, err = app.GetBoostedFeedPostIDs(uid, pageSize+1, page*pageSize)
 		}
 		if err != nil {
 			app.renderStatus(w, r, http.StatusInternalServerError, "Timeline Error", "Failed to load timeline.")
