@@ -727,6 +727,70 @@ func (app *App) handleToggleBookmark(w http.ResponseWriter, r *http.Request) {
 	</button>`, cls, id)
 }
 
+// --- Post Feedback ---
+
+const feedbackFlagSVG = `<svg class="icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M4 15s1-1 4-1 5 2 8 2 4-1 4-1V3s-1 1-4 1-5-2-8-2-4 1-4 1z"/><line x1="4" y1="22" x2="4" y2="15"/></svg>`
+
+func feedbackDefaultHTML(postID int64) string {
+	return fmt.Sprintf(`<span class="feedback-wrap" id="feedback-%d">
+	<button class="action-btn feedback-btn" title="Report" onclick="this.nextElementSibling.toggleAttribute('hidden')">%s</button>
+	<span class="feedback-picker" hidden>
+		<button class="feedback-opt" hx-post="/posts/%d/feedback" hx-vals='{"label":"ai-slop"}' hx-target="#feedback-%d" hx-swap="outerHTML">ai slop</button>
+		<button class="feedback-opt" hx-post="/posts/%d/feedback" hx-vals='{"label":"promo"}' hx-target="#feedback-%d" hx-swap="outerHTML">promo</button>
+		<button class="feedback-opt" hx-post="/posts/%d/feedback" hx-vals='{"label":"hype"}' hx-target="#feedback-%d" hx-swap="outerHTML">hype</button>
+		<button class="feedback-opt" hx-post="/posts/%d/feedback" hx-vals='{"label":"low-effort"}' hx-target="#feedback-%d" hx-swap="outerHTML">low effort</button>
+		<button class="feedback-opt" hx-post="/posts/%d/feedback" hx-vals='{"label":"off-topic"}' hx-target="#feedback-%d" hx-swap="outerHTML">off-topic</button>
+	</span>
+</span>`, postID, feedbackFlagSVG, postID, postID, postID, postID, postID, postID, postID, postID, postID, postID)
+}
+
+func feedbackReportedHTML(postID int64) string {
+	return fmt.Sprintf(`<span class="feedback-wrap" id="feedback-%d">
+	<button class="action-btn feedback-btn active" title="Undo report" hx-delete="/posts/%d/feedback" hx-target="#feedback-%d" hx-swap="outerHTML">%s</button>
+</span>`, postID, postID, postID, feedbackFlagSVG)
+}
+
+func (app *App) handleSubmitFeedback(w http.ResponseWriter, r *http.Request) {
+	user := GetCurrentUser(r)
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+
+	label := r.FormValue("label")
+	if err := app.SubmitFeedback(user.ID, id, label); err != nil {
+		http.Error(w, "Invalid label", http.StatusBadRequest)
+		return
+	}
+
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	fmt.Fprint(w, feedbackReportedHTML(id))
+}
+
+func (app *App) handleDeleteFeedback(w http.ResponseWriter, r *http.Request) {
+	user := GetCurrentUser(r)
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+
+	if err := app.DeleteFeedback(user.ID, id); err != nil {
+		if err == ErrUndoWindowExpired {
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			w.WriteHeader(http.StatusConflict)
+			fmt.Fprint(w, feedbackReportedHTML(id))
+			return
+		}
+		http.Error(w, "Failed", http.StatusInternalServerError)
+		return
+	}
+
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	fmt.Fprint(w, feedbackDefaultHTML(id))
+}
+
 // --- Bookmarks Page ---
 
 func (app *App) handleBookmarks(w http.ResponseWriter, r *http.Request) {

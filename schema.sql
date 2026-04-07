@@ -134,5 +134,19 @@ CREATE TABLE IF NOT EXISTS user_hidden_flags (
     PRIMARY KEY (user_id, flag)
 );
 
+CREATE TABLE IF NOT EXISTS post_feedback (
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    post_id INTEGER NOT NULL REFERENCES posts(id) ON DELETE CASCADE,
+    label TEXT NOT NULL CHECK (label IN ('ai-slop', 'promo', 'hype', 'low-effort', 'off-topic')),
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (user_id, post_id)
+);
+
+CREATE TABLE IF NOT EXISTS admin_review_queue (
+    post_id INTEGER PRIMARY KEY REFERENCES posts(id) ON DELETE CASCADE,
+    reason TEXT NOT NULL,
+    flagged_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
 CREATE INDEX IF NOT EXISTS idx_post_topics_topic_post ON post_topics(topic, post_id);
 CREATE INDEX IF NOT EXISTS idx_post_flags_flag_post ON post_flags(flag, post_id);

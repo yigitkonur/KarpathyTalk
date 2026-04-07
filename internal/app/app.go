@@ -89,6 +89,8 @@ func (app *App) Handler() http.Handler {
 	mux.HandleFunc("POST /posts/{id}/like", app.requireAuth(app.handleToggleLike))
 	mux.HandleFunc("POST /posts/{id}/repost", app.requireAuth(app.handleToggleRepost))
 	mux.HandleFunc("POST /posts/{id}/bookmark", app.requireAuth(app.handleToggleBookmark))
+	mux.HandleFunc("POST /posts/{id}/feedback", app.requireAuth(app.handleSubmitFeedback))
+	mux.HandleFunc("DELETE /posts/{id}/feedback", app.requireAuth(app.handleDeleteFeedback))
 	mux.HandleFunc("GET /bookmarks", app.requireAuth(app.handleBookmarks))
 
 	// Replies

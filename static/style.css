@@ -503,6 +503,11 @@ body.docs-view main.container {
 .delete-btn:hover { color: var(--danger); }
 .action-btn .icon { width: 16px; height: 16px; display: inline-block; vertical-align: middle; }
 .action-btn .count { font-size: 0.8125rem; }
+.feedback-wrap { display: inline-flex; align-items: center; }
+.feedback-picker { display: inline-flex; gap: 2px; margin-left: 4px; }
+.feedback-opt { padding: 2px 6px; border: 1px solid var(--border-light); border-radius: var(--radius); background: var(--bg-secondary); color: var(--text-secondary); font-size: 0.7rem; cursor: pointer; }
+.feedback-opt:hover { background: var(--bg-tertiary, var(--bg-secondary)); color: var(--text); }
+.feedback-btn.active { color: var(--text-tertiary); }
 
 /* === Quoted Post === */
 .quoted-post {
