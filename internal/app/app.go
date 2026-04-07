@@ -13,6 +13,7 @@ type App struct {
 	BaseURL            string
 	Templates          map[string]*template.Template
 	RateLimiter        *IPRateLimiter
+	Taxonomy           []Topic
 }
 
 func New(db *sql.DB, githubClientID, githubClientSecret, baseURL string) *App {
@@ -23,6 +24,7 @@ func New(db *sql.DB, githubClientID, githubClientSecret, baseURL string) *App {
 		BaseURL:            baseURL,
 		Templates:          LoadTemplates(),
 		RateLimiter:        NewIPRateLimiter(),
+		Taxonomy:           LoadTaxonomy(),
 	}
 }
 
