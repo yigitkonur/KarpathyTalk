@@ -744,7 +744,12 @@ func feedbackDefaultHTML(postID int64) string {
 </span>`, postID, feedbackFlagSVG, postID, postID, postID, postID, postID, postID, postID, postID, postID, postID)
 }
 
-func feedbackReportedHTML(postID int64) string {
+func feedbackReportedHTML(postID int64, locked bool) string {
+	if locked {
+		return fmt.Sprintf(`<span class="feedback-wrap" id="feedback-%d">
+	<button class="action-btn feedback-btn active" title="Reported" disabled>%s</button>
+</span>`, postID, feedbackFlagSVG)
+	}
 	return fmt.Sprintf(`<span class="feedback-wrap" id="feedback-%d">
 	<button class="action-btn feedback-btn active" title="Undo report" hx-delete="/posts/%d/feedback" hx-target="#feedback-%d" hx-swap="outerHTML">%s</button>
 </span>`, postID, postID, postID, feedbackFlagSVG)
@@ -760,12 +765,16 @@ func (app *App) handleSubmitFeedback(w http.ResponseWriter, r *http.Request) {
 
 	label := r.FormValue("label")
 	if err := app.SubmitFeedback(user.ID, id, label); err != nil {
-		http.Error(w, "Invalid label", http.StatusBadRequest)
+		if err == ErrInvalidFeedbackLabel {
+			http.Error(w, "Invalid label", http.StatusBadRequest)
+		} else {
+			http.Error(w, "Failed", http.StatusInternalServerError)
+		}
 		return
 	}
 
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	fmt.Fprint(w, feedbackReportedHTML(id))
+	fmt.Fprint(w, feedbackReportedHTML(id, false))
 }
 
 func (app *App) handleDeleteFeedback(w http.ResponseWriter, r *http.Request) {
@@ -778,9 +787,9 @@ func (app *App) handleDeleteFeedback(w http.ResponseWriter, r *http.Request) {
 
 	if err := app.DeleteFeedback(user.ID, id); err != nil {
 		if err == ErrUndoWindowExpired {
+			// Return 200 with locked state so htmx swaps the button to disabled
 			w.Header().Set("Content-Type", "text/html; charset=utf-8")
-			w.WriteHeader(http.StatusConflict)
-			fmt.Fprint(w, feedbackReportedHTML(id))
+			fmt.Fprint(w, feedbackReportedHTML(id, true))
 			return
 		}
 		http.Error(w, "Failed", http.StatusInternalServerError)

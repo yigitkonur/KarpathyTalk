@@ -877,6 +877,7 @@ func (app *App) HydratePosts(posts []*Post, currentUserID int64) error {
 	repostedSet := map[int64]bool{}
 	bookmarkedSet := map[int64]bool{}
 	feedbackMap := map[int64]string{}
+	feedbackLockedSet := map[int64]bool{}
 	if currentUserID > 0 {
 		placeholders := make([]string, len(postIDs))
 		args := make([]interface{}, len(postIDs)+1)
@@ -924,15 +925,19 @@ func (app *App) HydratePosts(posts []*Post, currentUserID int64) error {
 		rows.Close()
 
 		rows, err = app.DB.Query(
-			`SELECT post_id, label FROM post_feedback WHERE user_id = ? AND post_id IN (`+ph+`)`, args...)
+			`SELECT post_id, label, created_at FROM post_feedback WHERE user_id = ? AND post_id IN (`+ph+`)`, args...)
 		if err != nil {
 			return err
 		}
 		for rows.Next() {
 			var pid int64
 			var label string
-			rows.Scan(&pid, &label)
+			var createdAt time.Time
+			rows.Scan(&pid, &label, &createdAt)
 			feedbackMap[pid] = label
+			if time.Since(createdAt) > 60*time.Second {
+				feedbackLockedSet[pid] = true
+			}
 		}
 		rows.Close()
 	}
@@ -944,6 +949,7 @@ func (app *App) HydratePosts(posts []*Post, currentUserID int64) error {
 		p.IsReposted = repostedSet[p.ID]
 		p.IsBookmarked = bookmarkedSet[p.ID]
 		p.FeedbackLabel = feedbackMap[p.ID]
+		p.FeedbackLocked = feedbackLockedSet[p.ID]
 
 		if p.ParentPostID != nil {
 			if p.ParentPostRevisionID != nil {
@@ -1384,6 +1390,7 @@ func (app *App) ToggleBookmark(userID, postID int64) (bookmarked bool, err error
 // --- Post Feedback ---
 
 var ErrUndoWindowExpired = fmt.Errorf("undo window expired")
+var ErrInvalidFeedbackLabel = fmt.Errorf("invalid feedback label")
 
 var validFeedbackLabels = map[string]bool{
 	"ai-slop": true, "promo": true, "hype": true, "low-effort": true, "off-topic": true,
@@ -1391,7 +1398,7 @@ var validFeedbackLabels = map[string]bool{
 
 func (app *App) SubmitFeedback(userID, postID int64, label string) error {
 	if !validFeedbackLabels[label] {
-		return fmt.Errorf("invalid feedback label %q", label)
+		return ErrInvalidFeedbackLabel
 	}
 	_, err := app.DB.Exec(`INSERT OR REPLACE INTO post_feedback (user_id, post_id, label) VALUES (?, ?, ?)`,
 		userID, postID, label)

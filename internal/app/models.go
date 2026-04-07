@@ -57,6 +57,7 @@ type Post struct {
 	ViewerRepostRevisionID     int64
 	ViewerRepostRevisionNumber int
 	FeedbackLabel              string // current user's feedback label, or ""
+	FeedbackLocked             bool   // true if undo window (60s) has expired
 	// Timeline annotation
 	RepostedBy *User
 	// Quality indicators (populated by hydratePostQuality)
