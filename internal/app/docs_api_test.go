@@ -238,3 +238,140 @@ func TestAPIPostAbsolutizesRelativeMarkdownURLs(t *testing.T) {
 		t.Fatalf("content_markdown missing absolutized reference url: %q", resp.Post.ContentMarkdown)
 	}
 }
+
+func TestAPIFeedTopicsFilter(t *testing.T) {
+	app := newTestApp(t)
+	app.Taxonomy = LoadTaxonomy()
+
+	author, err := app.UpsertUser(1, "author", "Author", "https://example.com/a.png")
+	if err != nil {
+		t.Fatalf("UpsertUser: %v", err)
+	}
+
+	// Create two posts: one about LLM, one about hardware
+	llmID, err := app.CreatePost(author.ID, "GPT and large language models are great", markdownHTML(t, "GPT and large language models"), nil, nil, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hwID, err := app.CreatePost(author.ID, "New NVIDIA GPU benchmarks", markdownHTML(t, "New NVIDIA GPU benchmarks"), nil, nil, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = hwID
+
+	// Manually insert topics since the keyword tagger may or may not match
+	app.DB.Exec(`INSERT OR IGNORE INTO post_topics (post_id, topic) VALUES (?, 'llm')`, llmID)
+	app.DB.Exec(`INSERT OR IGNORE INTO post_topics (post_id, topic) VALUES (?, 'hardware')`, hwID)
+
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/feed?topics=llm", nil)
+	rr := httptest.NewRecorder()
+	app.handleAPIFeed(rr, req)
+
+	if rr.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200", rr.Code)
+	}
+
+	var resp apiPostsQueryResponse
+	if err := json.Unmarshal(rr.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("json.Unmarshal: %v", err)
+	}
+	if len(resp.Posts) != 1 {
+		t.Fatalf("got %d posts, want 1 (llm only)", len(resp.Posts))
+	}
+	if resp.Posts[0].ID != llmID {
+		t.Fatalf("post id = %d, want %d", resp.Posts[0].ID, llmID)
+	}
+}
+
+func TestAPIFeedExcludeFilter(t *testing.T) {
+	app := newTestApp(t)
+	app.Taxonomy = LoadTaxonomy()
+
+	author, err := app.UpsertUser(1, "author", "Author", "https://example.com/a.png")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	goodID, err := app.CreatePost(author.ID, "A good post", markdownHTML(t, "A good post"), nil, nil, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	promoID, err := app.CreatePost(author.ID, "Buy my product", markdownHTML(t, "Buy my product"), nil, nil, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Flag the promo post
+	app.DB.Exec(`INSERT INTO post_flags (post_id, flag) VALUES (?, 'promo-hard')`, promoID)
+
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/feed?exclude=promo-hard", nil)
+	rr := httptest.NewRecorder()
+	app.handleAPIFeed(rr, req)
+
+	if rr.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200", rr.Code)
+	}
+
+	var resp apiPostsQueryResponse
+	if err := json.Unmarshal(rr.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range resp.Posts {
+		if p.ID == promoID {
+			t.Fatal("excluded promo post still appeared in results")
+		}
+	}
+	found := false
+	for _, p := range resp.Posts {
+		if p.ID == goodID {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatal("good post missing from results")
+	}
+}
+
+func TestAPIPostClassificationFields(t *testing.T) {
+	app := newTestApp(t)
+	app.Taxonomy = LoadTaxonomy()
+	app.BaseURL = "https://karpathytalk.com"
+
+	author, err := app.UpsertUser(1, "author", "Author", "https://example.com/a.png")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	postID, err := app.CreatePost(author.ID, "Technical post", markdownHTML(t, "Technical post"), nil, nil, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Insert classification data
+	app.DB.Exec(`INSERT OR REPLACE INTO post_classifications (post_id, quality, positive_signal, confidence, classifier_version) VALUES (?, 'substantive', 'technical-depth', 0.9, 'test')`, postID)
+	app.DB.Exec(`INSERT OR IGNORE INTO post_topics (post_id, topic) VALUES (?, 'llm')`, postID)
+	app.DB.Exec(`INSERT OR IGNORE INTO post_topics (post_id, topic) VALUES (?, 'training')`, postID)
+
+	req := httptest.NewRequest(http.MethodGet, "/api/posts/1", nil)
+	req.SetPathValue("id", strconv.FormatInt(postID, 10))
+	rr := httptest.NewRecorder()
+	app.handleAPIPost(rr, req)
+
+	if rr.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200", rr.Code)
+	}
+
+	var resp apiPostResponse
+	if err := json.Unmarshal(rr.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	if resp.Post.Quality != "substantive" {
+		t.Fatalf("quality = %q, want substantive", resp.Post.Quality)
+	}
+	if resp.Post.Positive != "technical-depth" {
+		t.Fatalf("positive = %q, want technical-depth", resp.Post.Positive)
+	}
+	if len(resp.Post.Topics) < 1 {
+		t.Fatal("topics is empty, want at least 1")
+	}
+}

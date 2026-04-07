@@ -1,0 +1,18 @@
+{{define "content"}}
+<div class="timeline">
+    <div class="topic-header">
+        <h2>Topics</h2>
+        <p>Browse posts by topic. Counts are from the last 30 days.</p>
+    </div>
+
+    <div class="topics-grid">
+    {{range .TopicCounts}}
+        <a href="/feed/topic/{{.Slug}}" class="topic-card">
+            <strong>{{.DisplayName}}</strong>
+            <span class="topic-card-desc">{{.Description}}</span>
+            <span class="topic-card-count">{{.PostCount}} posts</span>
+        </a>
+    {{end}}
+    </div>
+</div>
+{{end}}

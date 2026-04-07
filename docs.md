@@ -66,10 +66,15 @@ Get a post:
     "revision_id": 5,
     "revision_number": 2,
     "revision_count": 2,
-    "revision_created_at": "2026-04-06T05:28:30Z"
+    "revision_created_at": "2026-04-06T05:28:30Z",
+    "topics": ["llm", "code"],
+    "quality": "substantive",
+    "positive": "technical-depth"
   }
 }
 ```
+
+Posts that have been classified include optional fields: `topics` (array of topic slugs), `quality` (`substantive`, `average`, or `low`), `positive` (a positive signal like `technical-depth` or `lesson-learned`), and `flags` (array of negative signals). These fields use `omitempty` — unclassified posts simply omit them.
 
 That is basically the model. The user is straightforward. The post contains the authored markdown in `content_markdown`, plus timestamps, revision metadata, and social counts.
 
@@ -122,6 +127,50 @@ Examples:
   - `/api/posts?author=karpathy&has_parent=true`
 - direct children of a post:
   - `/api/posts?parent_post_id=4`
+
+## Filtered Feed API
+
+`GET /api/v1/feed` returns a filtered, chronological feed. Designed for agents and tools that want reproducible, cursor-paginated results.
+
+Query params:
+
+- `topics=agents,llm` — posts matching ANY of these topics (OR logic)
+- `min_quality=substantive` — minimum quality threshold. `substantive` returns only substantive. `average` returns substantive + average. `low` returns all.
+- `exclude=promo-hard,hype-cycle` — exclude posts with any of these flags
+- `before={id}` — cursor pagination (same as `/api/posts`)
+- `limit={n}` — max 50, default 20
+
+Example:
+
+`GET /api/v1/feed?topics=agents,llm&min_quality=substantive&limit=5`
+
+Returns the same post shape as `/api/posts` with classification fields included.
+
+## Topic Taxonomy
+
+19 topic slugs used for post classification:
+
+| Slug | Description |
+|---|---|
+| `llm` | LLM architecture, capabilities, specific models |
+| `training` | Pre-training, fine-tuning, RLHF, optimization |
+| `inference` | Model serving, quantization, latency optimization |
+| `agents` | Autonomous agents, tool use, multi-agent systems |
+| `evals` | Benchmarks, evaluation metrics, leaderboards |
+| `hardware` | GPUs, TPUs, AI accelerators |
+| `safety` | Alignment, guardrails, red teaming, regulation |
+| `multimodal` | Vision, audio, video, cross-modal models |
+| `code` | AI-assisted coding, code generation tools |
+| `science` | AI for scientific domains (biology, chemistry, etc.) |
+| `data` | Datasets, embeddings, RAG, data pipelines |
+| `interp` | Mechanistic interpretability, explainability |
+| `infra` | MLOps, deployment, cloud infrastructure |
+| `research` | Papers, preprints, state-of-the-art advances |
+| `career` | AI/ML careers, hiring, job market |
+| `tools` | Frameworks, libraries, SDKs, developer tools |
+| `opinion` | Hot takes, predictions, commentary |
+| `show` | Project showcases, demos, launches |
+| `other` | Posts that don't match a specific topic |
 
 ## RSS
 

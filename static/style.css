@@ -247,6 +247,33 @@ body.docs-view main.container {
     letter-spacing: 0.02em;
     margin-left: 4px;
 }
+.topic-chip {
+    display: inline-flex;
+    align-items: center;
+    padding: 1px 6px;
+    border-radius: 999px;
+    background: var(--bg-secondary);
+    border: 1px solid var(--border-light);
+    color: var(--text-secondary);
+    font-size: 0.7rem;
+    text-decoration: none;
+    margin-left: 4px;
+}
+.topic-chip:hover { background: var(--bg-tertiary, var(--bg-secondary)); color: var(--text); text-decoration: none; }
+.topic-header { margin-bottom: 16px; }
+.topic-header h2 { margin: 0; font-size: 1.25rem; }
+.topic-header p { margin: 4px 0 0; color: var(--text-secondary); font-size: 0.875rem; }
+.topics-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 12px; }
+.topic-card {
+    display: flex; flex-direction: column; gap: 4px;
+    padding: 16px; border: 1px solid var(--border-light);
+    border-radius: var(--radius-lg); background: var(--bg);
+    text-decoration: none; color: var(--text);
+    box-shadow: var(--shadow-sm);
+}
+.topic-card:hover { border-color: var(--accent); text-decoration: none; }
+.topic-card-desc { font-size: 0.8125rem; color: var(--text-secondary); }
+.topic-card-count { font-size: 0.75rem; color: var(--text-tertiary); }
 .quality-substantive {
     border-left: 3px solid var(--accent);
 }

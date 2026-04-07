@@ -24,10 +24,15 @@ type App struct {
 	llmClient          *openai.Client
 	primaryModel       string
 	fallbackModel      string
-	classifyError      struct {
+	classifyError struct {
 		sync.Mutex
 		msg string
 		at  time.Time
+	}
+	topicCountsCache struct {
+		sync.Mutex
+		counts map[string]int
+		at     time.Time
 	}
 }
 
@@ -64,8 +69,10 @@ func (app *App) Handler() http.Handler {
 	mux.HandleFunc("GET /auth/callback", app.handleGitHubCallback)
 	mux.HandleFunc("POST /auth/logout", app.handleLogout)
 
-	// Timeline
+	// Timeline + topic browse
 	mux.HandleFunc("GET /", app.handleTimeline)
+	mux.HandleFunc("GET /topics", app.handleTopics)
+	mux.HandleFunc("GET /feed/topic/{slug}", app.handleTopicFeed)
 
 	// Docs + read API
 	mux.HandleFunc("GET /docs", app.handleDocs)
@@ -74,6 +81,7 @@ func (app *App) Handler() http.Handler {
 	mux.HandleFunc("GET /api/posts", app.handleAPIPosts)
 	mux.HandleFunc("GET /api/users/{username}", app.handleAPIUser)
 	mux.HandleFunc("GET /api/posts/{id}", app.handleAPIPost)
+	mux.HandleFunc("GET /api/v1/feed", app.handleAPIFeed)
 
 	// Posts
 	mux.HandleFunc("GET /compose", app.requireAuth(app.handleCompose))

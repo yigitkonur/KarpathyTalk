@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -1170,8 +1171,9 @@ func (app *App) loadPostsByIDs(ids []int64) ([]*Post, error) {
 	return ordered, nil
 }
 
-// hydratePostQuality sets QualityClass and IsFlagged on posts.
-func (app *App) hydratePostQuality(posts []*Post) {
+// hydratePostMetadata loads public classification data (topics, flags, quality,
+// positive signal) and derives UI fields (QualityClass, IsFlagged).
+func (app *App) hydratePostMetadata(posts []*Post) {
 	if len(posts) == 0 {
 		return
 	}
@@ -1184,38 +1186,247 @@ func (app *App) hydratePostQuality(posts []*Post) {
 	}
 	ph := strings.Join(placeholders, ",")
 
-	qualityMap := make(map[int64]string)
-	rows, err := app.DB.Query(`SELECT post_id, quality FROM post_classifications WHERE post_id IN (`+ph+`)`, args...)
-	if err == nil {
-		defer rows.Close()
+	// 1. Topics
+	topicsMap := make(map[int64][]string)
+	if rows, err := app.DB.Query(`SELECT post_id, topic FROM post_topics WHERE post_id IN (`+ph+`)`, args...); err == nil {
 		for rows.Next() {
 			var pid int64
-			var q string
-			rows.Scan(&pid, &q)
-			qualityMap[pid] = q
+			var topic string
+			rows.Scan(&pid, &topic)
+			topicsMap[pid] = append(topicsMap[pid], topic)
 		}
+		rows.Close()
 	}
 
-	flaggedSet := make(map[int64]bool)
-	rows2, err := app.DB.Query(`SELECT DISTINCT post_id FROM post_flags WHERE post_id IN (`+ph+`)`, args...)
-	if err == nil {
-		defer rows2.Close()
-		for rows2.Next() {
+	// 2. Flags
+	flagsMap := make(map[int64][]string)
+	if rows, err := app.DB.Query(`SELECT post_id, flag FROM post_flags WHERE post_id IN (`+ph+`)`, args...); err == nil {
+		for rows.Next() {
 			var pid int64
-			rows2.Scan(&pid)
-			flaggedSet[pid] = true
+			var flag string
+			rows.Scan(&pid, &flag)
+			flagsMap[pid] = append(flagsMap[pid], flag)
 		}
+		rows.Close()
+	}
+
+	// 3. Classifications
+	type classification struct {
+		quality  string
+		positive string
+	}
+	classMap := make(map[int64]classification)
+	if rows, err := app.DB.Query(`SELECT post_id, quality, COALESCE(positive_signal, '') FROM post_classifications WHERE post_id IN (`+ph+`)`, args...); err == nil {
+		for rows.Next() {
+			var pid int64
+			var c classification
+			rows.Scan(&pid, &c.quality, &c.positive)
+			classMap[pid] = c
+		}
+		rows.Close()
 	}
 
 	for _, p := range posts {
-		switch qualityMap[p.ID] {
+		p.Topics = topicsMap[p.ID]
+		p.Flags = flagsMap[p.ID]
+		if c, ok := classMap[p.ID]; ok {
+			p.Quality = c.quality
+			p.PositiveSignal = c.positive
+		}
+		// Derive UI fields
+		switch p.Quality {
 		case "substantive":
 			p.QualityClass = "substantive"
 		case "low":
 			p.QualityClass = "low"
 		}
-		p.IsFlagged = flaggedSet[p.ID]
+		p.IsFlagged = len(p.Flags) > 0
 	}
+}
+
+// --- Topic Browse ---
+
+// GetTopicFeedPostIDs returns post IDs for a topic, ranked by gravity formula.
+func (app *App) GetTopicFeedPostIDs(topic string, limit, offset int) ([]int64, error) {
+	rows, err := app.DB.Query(`
+		SELECT p.id
+		FROM posts p
+		LEFT JOIN post_classifications pc ON pc.post_id = p.id
+		LEFT JOIN (
+			SELECT post_id, MIN(
+				CASE flag
+					WHEN 'promo-hard' THEN 0.05
+					WHEN 'hype-cycle' THEN 0.2
+					WHEN 'ai-slop' THEN 0.3
+					WHEN 'promo-soft' THEN 0.4
+					WHEN 'engagement-bait' THEN 0.5
+					WHEN 'karma-farm' THEN 0.5
+				END
+			) AS flag_mult
+			FROM post_flags GROUP BY post_id
+		) pf ON pf.post_id = p.id
+		WHERE p.parent_post_id IS NULL
+		  AND p.created_at >= datetime('now', '-3 days')
+		  AND EXISTS (SELECT 1 FROM post_topics WHERE post_id = p.id AND topic = ?)
+		  AND NOT (
+			EXISTS (SELECT 1 FROM post_flags WHERE post_id = p.id AND flag = 'promo-hard')
+			AND (
+				(CASE COALESCE(pc.quality, 'average')
+					WHEN 'substantive' THEN 1.4 WHEN 'average' THEN 1.0 WHEN 'low' THEN 0.4
+				END)
+				* COALESCE(pf.flag_mult, 1.0)
+				+ (CASE COALESCE(pc.positive_signal, '')
+					WHEN 'technical-depth' THEN 0.4 WHEN 'lesson-learned' THEN 0.5
+					WHEN 'paper-share' THEN 0.3 WHEN 'code-release' THEN 0.4
+					WHEN 'open-question' THEN 0.2 ELSE 0.0
+				END)
+			) / pow(((unixepoch('now') - unixepoch(p.created_at)) / 3600.0 + 2.0), 1.6) < 0.1
+		  )
+		ORDER BY (
+			(CASE COALESCE(pc.quality, 'average')
+				WHEN 'substantive' THEN 1.4 WHEN 'average' THEN 1.0 WHEN 'low' THEN 0.4
+			END)
+			* COALESCE(pf.flag_mult, 1.0)
+			+ (CASE COALESCE(pc.positive_signal, '')
+				WHEN 'technical-depth' THEN 0.4 WHEN 'lesson-learned' THEN 0.5
+				WHEN 'paper-share' THEN 0.3 WHEN 'code-release' THEN 0.4
+				WHEN 'open-question' THEN 0.2 ELSE 0.0
+			END)
+		) / pow(((unixepoch('now') - unixepoch(p.created_at)) / 3600.0 + 2.0), 1.6) DESC,
+		p.id DESC
+		LIMIT ? OFFSET ?
+	`, topic, limit, offset)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	return scanIDs(rows)
+}
+
+// GetTopicTopPostIDs returns top-quality posts for a topic in the last 24 hours.
+func (app *App) GetTopicTopPostIDs(topic string, limit, offset int) ([]int64, error) {
+	rows, err := app.DB.Query(`
+		SELECT p.id
+		FROM posts p
+		LEFT JOIN post_classifications pc ON pc.post_id = p.id
+		LEFT JOIN (
+			SELECT post_id, MIN(
+				CASE flag
+					WHEN 'promo-hard' THEN 0.05
+					WHEN 'hype-cycle' THEN 0.2
+					WHEN 'ai-slop' THEN 0.3
+					WHEN 'promo-soft' THEN 0.4
+					WHEN 'engagement-bait' THEN 0.5
+					WHEN 'karma-farm' THEN 0.5
+				END
+			) AS flag_mult
+			FROM post_flags GROUP BY post_id
+		) pf ON pf.post_id = p.id
+		WHERE p.parent_post_id IS NULL
+		  AND p.created_at >= datetime('now', '-1 day')
+		  AND EXISTS (SELECT 1 FROM post_topics WHERE post_id = p.id AND topic = ?)
+		ORDER BY (
+			(CASE COALESCE(pc.quality, 'average')
+				WHEN 'substantive' THEN 1.4 WHEN 'average' THEN 1.0 WHEN 'low' THEN 0.4
+			END)
+			* COALESCE(pf.flag_mult, 1.0)
+			+ (CASE COALESCE(pc.positive_signal, '')
+				WHEN 'technical-depth' THEN 0.4 WHEN 'lesson-learned' THEN 0.5
+				WHEN 'paper-share' THEN 0.3 WHEN 'code-release' THEN 0.4
+				WHEN 'open-question' THEN 0.2 ELSE 0.0
+			END)
+		) / pow(((unixepoch('now') - unixepoch(p.created_at)) / 3600.0 + 2.0), 1.6) DESC,
+		p.id DESC
+		LIMIT ? OFFSET ?
+	`, topic, limit, offset)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	return scanIDs(rows)
+}
+
+// GetTopicChronoPostIDs returns posts for a topic in chronological order.
+func (app *App) GetTopicChronoPostIDs(topic string, limit, offset int) ([]int64, error) {
+	rows, err := app.DB.Query(`
+		SELECT p.id FROM posts p
+		WHERE p.parent_post_id IS NULL
+		  AND EXISTS (SELECT 1 FROM post_topics WHERE post_id = p.id AND topic = ?)
+		ORDER BY p.created_at DESC, p.id DESC
+		LIMIT ? OFFSET ?
+	`, topic, limit, offset)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	return scanIDs(rows)
+}
+
+func scanIDs(rows *sql.Rows) ([]int64, error) {
+	var ids []int64
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	return ids, rows.Err()
+}
+
+// GetTopicCounts returns 30-day post counts per topic.
+func (app *App) GetTopicCounts() (map[string]int, error) {
+	rows, err := app.DB.Query(`
+		SELECT pt.topic, COUNT(DISTINCT pt.post_id)
+		FROM post_topics pt
+		JOIN posts p ON p.id = pt.post_id
+		WHERE p.created_at >= datetime('now', '-30 days')
+		GROUP BY pt.topic
+	`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	counts := make(map[string]int)
+	for rows.Next() {
+		var topic string
+		var count int
+		rows.Scan(&topic, &count)
+		counts[topic] = count
+	}
+	return counts, rows.Err()
+}
+
+// GetCachedTopicCounts returns topic counts, cached for 5 minutes.
+func (app *App) GetCachedTopicCounts() map[string]int {
+	app.topicCountsCache.Lock()
+	defer app.topicCountsCache.Unlock()
+	if time.Since(app.topicCountsCache.at) < 5*time.Minute && app.topicCountsCache.counts != nil {
+		return app.topicCountsCache.counts
+	}
+	counts, err := app.GetTopicCounts()
+	if err != nil {
+		if app.topicCountsCache.counts != nil {
+			return app.topicCountsCache.counts
+		}
+		return map[string]int{}
+	}
+	app.topicCountsCache.counts = counts
+	app.topicCountsCache.at = time.Now()
+	return counts
+}
+
+// BuildTopicIndex returns all topics with their 30-day post counts, sorted by count desc.
+func (app *App) BuildTopicIndex() []TopicWithCount {
+	counts := app.GetCachedTopicCounts()
+	result := make([]TopicWithCount, len(app.Taxonomy))
+	for i, t := range app.Taxonomy {
+		result[i] = TopicWithCount{Topic: t, PostCount: counts[t.Slug]}
+	}
+	sort.Slice(result, func(i, j int) bool {
+		return result[i].PostCount > result[j].PostCount
+	})
+	return result
 }
 
 func (app *App) DeletePost(postID, authorID int64) error {

@@ -63,6 +63,10 @@ type apiPost struct {
 	Depth                int         `json:"depth,omitempty"`
 	ParentPost           *apiPostRef `json:"parent_post,omitempty"`
 	QuotedPost           *apiPostRef `json:"quoted_post,omitempty"`
+	Topics               []string    `json:"topics,omitempty"`
+	Flags                []string    `json:"flags,omitempty"`
+	Quality              string      `json:"quality,omitempty"`
+	Positive             string      `json:"positive,omitempty"`
 }
 
 type apiPostListResponse struct {
@@ -205,6 +209,7 @@ func (app *App) handleAPIPosts(w http.ResponseWriter, r *http.Request) {
 		app.writeJSONError(w, http.StatusInternalServerError, "Failed to hydrate posts.")
 		return
 	}
+	app.hydratePostMetadata(posts)
 
 	hasMore := len(posts) > limit
 	if hasMore {
@@ -258,6 +263,7 @@ func (app *App) handleAPIUserPostList(w http.ResponseWriter, r *http.Request, re
 		app.writeJSONError(w, http.StatusInternalServerError, "Failed to hydrate posts.")
 		return
 	}
+	app.hydratePostMetadata(posts)
 
 	hasMore := len(posts) > postsPerPage
 	if hasMore {
@@ -302,6 +308,7 @@ func (app *App) handleAPIPostThread(w http.ResponseWriter, r *http.Request) {
 		app.writeJSONError(w, http.StatusInternalServerError, "Failed to hydrate thread.")
 		return
 	}
+	app.hydratePostMetadata(replies)
 
 	app.writeJSON(w, http.StatusOK, apiPostThreadResponse{
 		Post:    app.apiPost(post),
@@ -386,6 +393,7 @@ func (app *App) loadAPIPost(idValue string) (*Post, error) {
 	if err := app.HydratePosts([]*Post{post}, 0); err != nil {
 		return nil, err
 	}
+	app.hydratePostMetadata([]*Post{post})
 	return post, nil
 }
 
@@ -457,6 +465,10 @@ func (app *App) apiPost(p *Post) apiPost {
 		Depth:                p.Depth,
 		ParentPost:           app.apiPostRef(p.ParentPost),
 		QuotedPost:           app.apiPostRef(p.QuotedPost),
+		Topics:               p.Topics,
+		Flags:                p.Flags,
+		Quality:              p.Quality,
+		Positive:             p.PositiveSignal,
 	}
 }
 
@@ -477,6 +489,142 @@ func (app *App) apiMarkdown(content string) string {
 	content = inlineRelativeMarkdownURL.ReplaceAllString(content, "]("+absoluteRoot+"$1")
 	content = referenceRelativeMarkdownURL.ReplaceAllString(content, "${1}"+absoluteRoot+"$2")
 	return content
+}
+
+// handleAPIFeed serves a filtered, chronological feed for agents and tools.
+// Chronological ordering with cursor-based pagination — gravity-ranked feeds
+// are incompatible with stable cursors because a post's score changes as it
+// ages, making page boundaries inconsistent across requests.
+func (app *App) handleAPIFeed(w http.ResponseWriter, r *http.Request) {
+	beforeID, ok := parseBeforeID(r)
+	if !ok {
+		app.writeJSONError(w, http.StatusBadRequest, "Invalid before cursor.")
+		return
+	}
+	limit, ok := clampPostsQueryLimit(r.URL.Query().Get("limit"), postsPerPage)
+	if !ok || limit > 50 {
+		if limit > 50 {
+			limit = 50
+		}
+	}
+
+	// Build dynamic WHERE clauses
+	var conditions []string
+	var args []any
+	conditions = append(conditions, "p.parent_post_id IS NULL")
+
+	if beforeID > 0 {
+		conditions = append(conditions, "p.id < ?")
+		args = append(args, beforeID)
+	}
+
+	// topics filter (OR logic)
+	if topicsParam := strings.TrimSpace(r.URL.Query().Get("topics")); topicsParam != "" {
+		slugs := strings.Split(topicsParam, ",")
+		var validSlugs []string
+		for _, s := range slugs {
+			s = strings.TrimSpace(s)
+			if validTopics[s] {
+				validSlugs = append(validSlugs, s)
+			}
+		}
+		if len(validSlugs) > 0 {
+			ph := make([]string, len(validSlugs))
+			for i, s := range validSlugs {
+				ph[i] = "?"
+				args = append(args, s)
+			}
+			conditions = append(conditions,
+				"EXISTS (SELECT 1 FROM post_topics WHERE post_id = p.id AND topic IN ("+strings.Join(ph, ",")+"))")
+		}
+	}
+
+	// min_quality filter (threshold)
+	if minQuality := strings.TrimSpace(r.URL.Query().Get("min_quality")); minQuality != "" {
+		var allowed []string
+		switch minQuality {
+		case "substantive":
+			allowed = []string{"substantive"}
+		case "average":
+			allowed = []string{"substantive", "average"}
+		case "low":
+			allowed = []string{"substantive", "average", "low"}
+		}
+		if len(allowed) > 0 {
+			ph := make([]string, len(allowed))
+			for i, q := range allowed {
+				ph[i] = "?"
+				args = append(args, q)
+			}
+			conditions = append(conditions,
+				"EXISTS (SELECT 1 FROM post_classifications WHERE post_id = p.id AND quality IN ("+strings.Join(ph, ",")+"))")
+		}
+	}
+
+	// exclude flags filter
+	if excludeParam := strings.TrimSpace(r.URL.Query().Get("exclude")); excludeParam != "" {
+		flags := strings.Split(excludeParam, ",")
+		var validFlags []string
+		for _, f := range flags {
+			f = strings.TrimSpace(f)
+			if validFeedbackLabels[f] || f == "promo-hard" || f == "promo-soft" || f == "hype-cycle" || f == "engagement-bait" || f == "karma-farm" || f == "ai-slop" {
+				validFlags = append(validFlags, f)
+			}
+		}
+		if len(validFlags) > 0 {
+			ph := make([]string, len(validFlags))
+			for i, f := range validFlags {
+				ph[i] = "?"
+				args = append(args, f)
+			}
+			conditions = append(conditions,
+				"NOT EXISTS (SELECT 1 FROM post_flags WHERE post_id = p.id AND flag IN ("+strings.Join(ph, ",")+"))")
+		}
+	}
+
+	where := strings.Join(conditions, " AND ")
+	args = append(args, limit+1)
+
+	rows, err := app.DB.Query(`
+		SELECT id, author_id, content, content_html, parent_post_id, parent_post_revision_id,
+		       quote_of_id, quote_of_revision_id,
+		       created_at, edited_at, like_count, repost_count, comment_count,
+		       current_revision_id, revision_count
+		FROM posts p WHERE `+where+`
+		ORDER BY p.created_at DESC, p.id DESC
+		LIMIT ?
+	`, args...)
+	if err != nil {
+		app.writeJSONError(w, http.StatusInternalServerError, "Failed to load feed.")
+		return
+	}
+	defer rows.Close()
+
+	posts, err := app.scanPosts(rows)
+	if err != nil {
+		app.writeJSONError(w, http.StatusInternalServerError, "Failed to scan posts.")
+		return
+	}
+	if err := app.HydratePosts(posts, 0); err != nil {
+		app.writeJSONError(w, http.StatusInternalServerError, "Failed to hydrate posts.")
+		return
+	}
+	app.hydratePostMetadata(posts)
+
+	hasMore := len(posts) > limit
+	if hasMore {
+		posts = posts[:limit]
+	}
+
+	resp := apiPostsQueryResponse{
+		Posts:   app.apiPosts(posts),
+		HasMore: hasMore,
+	}
+	if hasMore && len(posts) > 0 {
+		resp.NextCursor = posts[len(posts)-1].ID
+	}
+
+	app.writeJSON(w, http.StatusOK, resp)
 }
 
 func (app *App) writeJSON(w http.ResponseWriter, statusCode int, value any) {

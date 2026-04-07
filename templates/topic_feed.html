@@ -1,0 +1,76 @@
+{{define "content"}}
+<div class="timeline">
+    {{if .TopicInfo}}
+    <div class="topic-header">
+        <h2>{{.TopicInfo.DisplayName}}</h2>
+        <p>{{.TopicInfo.Description}}</p>
+    </div>
+    <div class="timeline-tabs">
+        <a href="/feed/topic/{{.TopicInfo.Slug}}" class="btn {{if not .FeedMode}}btn-secondary{{else}}btn-link{{end}} btn-sm">Ranked</a>
+        <a href="/feed/topic/{{.TopicInfo.Slug}}?mode=top" class="btn {{if eq .FeedMode "top"}}btn-secondary{{else}}btn-link{{end}} btn-sm">Top</a>
+        <a href="/feed/topic/{{.TopicInfo.Slug}}?mode=chrono" class="btn {{if eq .FeedMode "chrono"}}btn-secondary{{else}}btn-link{{end}} btn-sm">Chronological</a>
+    </div>
+    {{end}}
+
+    <div id="post-list">
+    {{if .Posts}}
+        {{range .Posts}}
+        <article class="post-card{{if .QualityClass}} quality-{{.QualityClass}}{{end}}{{if .IsFlagged}} flagged-post{{end}}{{if hasaitag .Content}} ai-post{{end}}" id="post-{{.ID}}">
+            <div class="post-header">
+                <a href="/user/{{.Author.Username}}" class="post-author">
+                    <img src="{{.Author.AvatarURL}}" alt="" class="avatar">
+                    <div>
+                        <strong class="display-name">{{.Author.DisplayName}}</strong>
+                        <span class="username">@{{.Author.Username}}</span>
+                    </div>
+                </a>
+                <div class="post-meta">
+                    <a href="/posts/{{.ID}}" class="post-time">{{timeago .CreatedAt}}</a>
+                    {{if hasaitag .Content}}
+                    <span class="ai-badge">AI</span>
+                    {{end}}
+                    {{if gt .RevisionCount 1}}
+                    <a href="/posts/{{.ID}}/revisions" class="revision-link">Edited</a>
+                    {{end}}
+                    {{range .Topics}}<a href="/feed/topic/{{.}}" class="topic-chip">{{.}}</a>{{end}}
+                </div>
+            </div>
+
+            <div class="post-body markdown-body{{if shouldtruncate .Content}} post-body-preview{{end}}">
+                {{raw .ContentHTML}}
+            </div>
+            <template id="copy-post-{{.ID}}-{{.RevisionNumber}}">{{.Content}}</template>
+            {{if shouldtruncate .Content}}
+            <button class="continue-link" data-post-id="{{.ID}}">Continue reading</button>
+            {{end}}
+
+            <div class="post-actions">
+                <a href="/posts/{{.ID}}" class="action-btn comment-btn" title="Reply">
+                    <svg class="icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg> <span class="count">{{.ReplyCount}}</span>
+                </a>
+                <a href="/posts/{{.ID}}" class="action-btn" title="Open Post">
+                    <svg class="icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M14 3h7v7"/><path d="M10 14L21 3"/><path d="M21 14v4a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/></svg>
+                </a>
+            </div>
+        </article>
+        {{end}}
+
+        {{if .HasMore}}
+        <div class="load-more" id="load-more">
+            <button class="btn btn-secondary"
+                    hx-get="{{.LoadMoreURL}}"
+                    hx-target="#load-more"
+                    hx-swap="outerHTML">
+                Load More
+            </button>
+        </div>
+        {{end}}
+    {{else}}
+        <div class="empty-state">
+            <h2>No posts in this topic yet</h2>
+            <p>Posts tagged with this topic will appear here.</p>
+        </div>
+    {{end}}
+    </div>
+</div>
+{{end}}

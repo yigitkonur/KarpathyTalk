@@ -34,6 +34,93 @@ var allowedImageTypes = map[string]string{
 
 // --- Timeline ---
 
+// --- Topic Browse ---
+
+func (app *App) handleTopics(w http.ResponseWriter, r *http.Request) {
+	app.render(w, "topics.html", &PageData{
+		CurrentUser: GetCurrentUser(r),
+		Title:       "Topics — KarpathyTalk",
+		TopicCounts: app.BuildTopicIndex(),
+	})
+}
+
+func (app *App) handleTopicFeed(w http.ResponseWriter, r *http.Request) {
+	slug := r.PathValue("slug")
+	topic, ok := GetTopic(slug, app.Taxonomy)
+	if !ok {
+		app.renderStatus(w, r, http.StatusNotFound, "Topic Not Found",
+			fmt.Sprintf("The topic %q is not in the taxonomy.", slug))
+		return
+	}
+
+	user := GetCurrentUser(r)
+	mode := r.URL.Query().Get("mode")
+	if mode != "top" && mode != "chrono" {
+		mode = ""
+	}
+
+	page, _ := strconv.Atoi(r.URL.Query().Get("page"))
+	if page < 0 {
+		page = 0
+	}
+	const pageSize = 50
+
+	var ids []int64
+	var err error
+	switch mode {
+	case "top":
+		ids, err = app.GetTopicTopPostIDs(slug, pageSize+1, page*pageSize)
+	case "chrono":
+		ids, err = app.GetTopicChronoPostIDs(slug, pageSize+1, page*pageSize)
+	default:
+		ids, err = app.GetTopicFeedPostIDs(slug, pageSize+1, page*pageSize)
+	}
+	if err != nil {
+		app.renderStatus(w, r, http.StatusInternalServerError, "Topic Error", "Failed to load topic feed.")
+		return
+	}
+
+	hasMore := len(ids) > pageSize
+	if hasMore {
+		ids = ids[:pageSize]
+	}
+
+	posts, err := app.loadPostsByIDs(ids)
+	if err != nil {
+		app.renderStatus(w, r, http.StatusInternalServerError, "Topic Error", "Failed to load posts.")
+		return
+	}
+
+	var uid int64
+	if user != nil {
+		uid = user.ID
+	}
+	app.HydratePosts(posts, uid)
+	app.hydratePostMetadata(posts)
+
+	data := &PageData{
+		CurrentUser: user,
+		Title:       topic.DisplayName + " — KarpathyTalk",
+		TopicInfo:   &topic,
+		FeedMode:    mode,
+		Posts:       posts,
+		HasMore:     hasMore,
+	}
+	if hasMore {
+		modeParam := ""
+		if mode != "" {
+			modeParam = "&mode=" + mode
+		}
+		data.LoadMoreURL = fmt.Sprintf("/feed/topic/%s?page=%d%s", slug, page+1, modeParam)
+	}
+
+	if r.Header.Get("HX-Request") == "true" && page > 0 {
+		app.renderFragment(w, data)
+		return
+	}
+	app.render(w, "topic_feed.html", data)
+}
+
 func (app *App) handleTimeline(w http.ResponseWriter, r *http.Request) {
 	if r.URL.Path != "/" {
 		app.renderNotFound(w, r)
@@ -131,7 +218,7 @@ func (app *App) handleTimeline(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		app.HydratePosts(posts, uid)
-		app.hydratePostQuality(posts)
+		app.hydratePostMetadata(posts)
 
 		data.Posts = posts
 		data.HasMore = hasMore
@@ -175,6 +262,7 @@ func (app *App) handleTimeline(w http.ResponseWriter, r *http.Request) {
 	}
 
 	app.HydratePosts(posts, uid)
+	app.hydratePostMetadata(posts)
 
 	data.Posts = posts
 	data.HasMore = hasMore

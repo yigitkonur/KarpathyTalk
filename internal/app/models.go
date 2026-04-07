@@ -60,7 +60,12 @@ type Post struct {
 	FeedbackLocked             bool   // true if undo window (60s) has expired
 	// Timeline annotation
 	RepostedBy *User
-	// Quality indicators (populated by hydratePostQuality)
+	// Classification data (populated by hydratePostMetadata)
+	Topics         []string // from post_topics
+	Flags          []string // from post_flags
+	Quality        string   // from post_classifications.quality
+	PositiveSignal string   // from post_classifications.positive_signal
+	// UI-only derived fields
 	QualityClass string // "substantive", "low", or ""
 	IsFlagged    bool
 }
@@ -74,6 +79,11 @@ type ActivityItem struct {
 	SubjectPostID *int64
 	EventPost     *Post
 	SubjectPost   *Post
+}
+
+type TopicWithCount struct {
+	Topic
+	PostCount int
 }
 
 type PageData struct {
@@ -101,6 +111,8 @@ type PageData struct {
 	IsEditing    bool
 	ActiveTab    string
 	FeedMode     string
+	TopicInfo    *Topic
+	TopicCounts  []TopicWithCount
 	DocsHTML     string
 	DocsMarkdown string
 	Activity     []*ActivityItem

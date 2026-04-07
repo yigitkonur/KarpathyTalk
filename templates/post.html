@@ -33,6 +33,7 @@
                     {{if eq .Post.RevisionNumber .Post.RevisionCount}}Edited{{else}}Revision {{.Post.RevisionNumber}} of {{.Post.RevisionCount}}{{end}}
                 </a>
                 {{end}}
+                {{range .Post.Topics}}<a href="/feed/topic/{{.}}" class="topic-chip">{{.}}</a>{{end}}
             </div>
         </div>
 
@@ -168,6 +169,7 @@
                     {{if gt .RevisionCount 1}}
                     <a href="/posts/{{.ID}}/revisions" class="revision-link">Edited</a>
                     {{end}}
+                    {{range .Topics}}<a href="/feed/topic/{{.}}" class="topic-chip">{{.}}</a>{{end}}
                 </div>
                 <div class="comment-body markdown-body">
                     {{raw .ContentHTML}}

@@ -17,6 +17,7 @@
             {{if gt .RevisionCount 1}}
             <a href="/posts/{{.ID}}/revisions" class="revision-link">Edited</a>
             {{end}}
+            {{range .Topics}}<a href="/feed/topic/{{.}}" class="topic-chip">{{.}}</a>{{end}}
         </div>
     </div>
 
