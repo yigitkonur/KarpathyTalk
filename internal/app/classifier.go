@@ -1,23 +1,24 @@
 package app
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"os"
 	"time"
+
+	openai "github.com/sashabaranov/go-openai"
+	"github.com/sashabaranov/go-openai/jsonschema"
 )
 
 const (
-	classifyQueueSize  = 256
-	primaryModel       = "openai/gpt-oss-20b:free"
-	fallbackModel      = "meta-llama/llama-3.3-70b-instruct:free"
-	classifyMaxTokens  = 120
-	openRouterEndpoint = "https://openrouter.ai/api/v1/chat/completions"
-	sweepInterval      = 5 * time.Minute
+	classifyQueueSize      = 256
+	defaultPrimaryModel    = "openai/gpt-oss-20b:free"
+	defaultFallbackModel   = "meta-llama/llama-3.3-70b-instruct:free"
+	classifyMaxTokens      = 120
+	sweepInterval          = 5 * time.Minute
 )
 
 var (
@@ -91,7 +92,19 @@ func (app *App) EnqueueClassify(job ClassifyJob) {
 }
 
 func (app *App) startClassifier(apiKey string) {
-	app.openRouterKey = apiKey
+	config := openai.DefaultConfig(apiKey)
+	config.BaseURL = "https://openrouter.ai/api/v1"
+	app.llmClient = openai.NewClientWithConfig(config)
+
+	app.primaryModel = defaultPrimaryModel
+	if m := os.Getenv("CLASSIFIER_PRIMARY_MODEL"); m != "" {
+		app.primaryModel = m
+	}
+	app.fallbackModel = defaultFallbackModel
+	if m := os.Getenv("CLASSIFIER_FALLBACK_MODEL"); m != "" {
+		app.fallbackModel = m
+	}
+
 	app.classifyQueue = make(chan ClassifyJob, classifyQueueSize)
 	go app.classifyWorker()
 	go app.classifySweepLoop()
@@ -144,17 +157,17 @@ func (app *App) processClassifyJob(job ClassifyJob) {
 }
 
 func (app *App) tryClassify(content string) (*classifyResult, string, error) {
-	result, err := app.callWithRetry(content, primaryModel)
+	result, err := app.callWithRetry(content, app.primaryModel)
 	if err == nil {
-		return result, primaryModel, nil
+		return result, app.primaryModel, nil
 	}
 	if isRateLimited(err) {
 		return nil, "", err
 	}
 	// Primary failed with non-429 → try fallback
-	result, err = app.callWithRetry(content, fallbackModel)
+	result, err = app.callWithRetry(content, app.fallbackModel)
 	if err == nil {
-		return result, fallbackModel, nil
+		return result, app.fallbackModel, nil
 	}
 	return nil, "", err
 }
@@ -171,131 +184,76 @@ func (app *App) callWithRetry(content, model string) (*classifyResult, error) {
 	return app.callOpenRouter(content, model)
 }
 
-type openRouterRequest struct {
-	Model          string                 `json:"model"`
-	MaxTokens      int                    `json:"max_tokens"`
-	ResponseFormat map[string]any         `json:"response_format"`
-	Messages       []openRouterMessage    `json:"messages"`
-}
-
-type openRouterMessage struct {
-	Role    string `json:"role"`
-	Content string `json:"content"`
-}
-
-type openRouterResponse struct {
-	Choices []struct {
-		Message struct {
-			Content string `json:"content"`
-		} `json:"message"`
-	} `json:"choices"`
-	Error *struct {
-		Message string `json:"message"`
-	} `json:"error"`
-}
-
-var classifySchemaJSON = map[string]any{
-	"type": "object",
-	"properties": map[string]any{
-		"topics": map[string]any{
-			"type":  "array",
-			"items": map[string]any{"type": "string"},
+var classifySchema = &jsonschema.Definition{
+	Type: jsonschema.Object,
+	Properties: map[string]jsonschema.Definition{
+		"topics": {
+			Type:  jsonschema.Array,
+			Items: &jsonschema.Definition{Type: jsonschema.String},
 		},
-		"quality": map[string]any{
-			"type": "string",
-			"enum": []string{"substantive", "average", "low"},
+		"quality": {
+			Type: jsonschema.String,
+			Enum: []string{"substantive", "average", "low"},
 		},
-		"flags": map[string]any{
-			"type":  "array",
-			"items": map[string]any{"type": "string"},
+		"flags": {
+			Type:  jsonschema.Array,
+			Items: &jsonschema.Definition{Type: jsonschema.String},
 		},
-		"positive": map[string]any{
-			"type": "string",
+		"positive": {
+			Type: jsonschema.String,
 		},
-		"confidence": map[string]any{
-			"type": "number",
+		"confidence": {
+			Type: jsonschema.Number,
 		},
 	},
-	"required":             []string{"topics", "quality", "flags", "confidence"},
-	"additionalProperties": false,
+	Required:             []string{"topics", "quality", "flags", "confidence"},
+	AdditionalProperties: false,
 }
 
 func (app *App) callOpenRouter(content, model string) (*classifyResult, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
-	reqBody := openRouterRequest{
+	resp, err := app.llmClient.CreateChatCompletion(ctx, openai.ChatCompletionRequest{
 		Model:     model,
 		MaxTokens: classifyMaxTokens,
-		ResponseFormat: map[string]any{
-			"type": "json_schema",
-			"json_schema": map[string]any{
-				"name":   "classification",
-				"strict": true,
-				"schema": classifySchemaJSON,
+		ResponseFormat: &openai.ChatCompletionResponseFormat{
+			Type: openai.ChatCompletionResponseFormatTypeJSONSchema,
+			JSONSchema: &openai.ChatCompletionResponseFormatJSONSchema{
+				Name:   "classification",
+				Strict: true,
+				Schema: classifySchema,
 			},
 		},
-		Messages: []openRouterMessage{
-			{Role: "user", Content: fmt.Sprintf(classifyPrompt, content)},
+		Messages: []openai.ChatCompletionMessage{
+			{Role: openai.ChatMessageRoleUser, Content: fmt.Sprintf(classifyPrompt, content)},
 		},
-	}
-
-	body, err := json.Marshal(reqBody)
-	if err != nil {
-		return nil, fmt.Errorf("marshal request: %w", err)
-	}
-
-	req, err := http.NewRequestWithContext(ctx, "POST", openRouterEndpoint, bytes.NewReader(body))
+	})
 	if err != nil {
 		return nil, err
 	}
-	req.Header.Set("Authorization", "Bearer "+app.openRouterKey)
-	req.Header.Set("Content-Type", "application/json")
 
-	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-
-	respBody, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return nil, fmt.Errorf("read response: %w", err)
-	}
-
-	if resp.StatusCode == http.StatusTooManyRequests {
-		return nil, &rateLimitError{}
-	}
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("status %d: %s", resp.StatusCode, string(respBody))
-	}
-
-	var orResp openRouterResponse
-	if err := json.Unmarshal(respBody, &orResp); err != nil {
-		return nil, fmt.Errorf("parse response: %w", err)
-	}
-
-	if orResp.Error != nil {
-		return nil, fmt.Errorf("api error: %s", orResp.Error.Message)
-	}
-	if len(orResp.Choices) == 0 {
+	if len(resp.Choices) == 0 {
 		return nil, fmt.Errorf("no choices in response")
 	}
 
 	var result classifyResult
-	if err := json.Unmarshal([]byte(orResp.Choices[0].Message.Content), &result); err != nil {
+	if err := json.Unmarshal([]byte(resp.Choices[0].Message.Content), &result); err != nil {
 		return nil, fmt.Errorf("parse classification: %w", err)
 	}
 	return &result, nil
 }
 
-type rateLimitError struct{}
-
-func (e *rateLimitError) Error() string { return "rate limited (429)" }
-
 func isRateLimited(err error) bool {
-	_, ok := err.(*rateLimitError)
-	return ok
+	var apiErr *openai.APIError
+	if errors.As(err, &apiErr) && apiErr.HTTPStatusCode == http.StatusTooManyRequests {
+		return true
+	}
+	var reqErr *openai.RequestError
+	if errors.As(err, &reqErr) && reqErr.HTTPStatusCode == http.StatusTooManyRequests {
+		return true
+	}
+	return false
 }
 
 func (app *App) writeClassification(postID, revisionID int64, result *classifyResult, model string) error {

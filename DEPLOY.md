@@ -43,5 +43,7 @@ Set in `/etc/karpathytalk.env` (mode 600):
 GITHUB_CLIENT_ID=...
 GITHUB_CLIENT_SECRET=...
 BASE_URL=https://karpathytalk.com
-OPENROUTER_API_KEY=...    # optional, enables LLM post classification
+OPENROUTER_API_KEY=...              # optional, enables LLM post classification
+CLASSIFIER_PRIMARY_MODEL=...        # optional, default: openai/gpt-oss-20b:free
+CLASSIFIER_FALLBACK_MODEL=...       # optional, default: meta-llama/llama-3.3-70b-instruct:free
 ```

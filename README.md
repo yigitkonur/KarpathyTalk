@@ -54,6 +54,8 @@ Environment variables:
 | `GITHUB_CLIENT_SECRET` | GitHub OAuth client secret | (required) |
 | `BASE_URL` | Public URL of the app | `http://localhost:8080` |
 | `OPENROUTER_API_KEY` | OpenRouter API key for LLM classification | (optional) |
+| `CLASSIFIER_PRIMARY_MODEL` | Primary OpenRouter model for classification | `openai/gpt-oss-20b:free` |
+| `CLASSIFIER_FALLBACK_MODEL` | Fallback OpenRouter model for classification | `meta-llama/llama-3.3-70b-instruct:free` |
 
 ## Deployment
 
