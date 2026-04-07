@@ -49,16 +49,32 @@ func (app *App) handleTimeline(w http.ResponseWriter, r *http.Request) {
 		activeTab = "latest"
 	}
 
+	mode := r.URL.Query().Get("mode")
+	if mode == "" && user != nil {
+		if m := app.GetUserFeedMode(user.ID); m != "chronological" {
+			mode = m
+		}
+	}
+	if mode != "boosted" && mode != "top" {
+		mode = ""
+	}
+
 	beforeCursor := r.URL.Query().Get("before")
 	beforeID := int64(0)
 	if activeTab != "activity" && beforeCursor != "" {
 		beforeID, _ = strconv.ParseInt(beforeCursor, 10, 64)
 	}
 
+	var uid int64
+	if user != nil {
+		uid = user.ID
+	}
+
 	data := &PageData{
 		CurrentUser: user,
 		Title:       "KarpathyTalk",
 		ActiveTab:   activeTab,
+		FeedMode:    mode,
 	}
 
 	if activeTab == "activity" {
@@ -84,6 +100,59 @@ func (app *App) handleTimeline(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Boosted / Top feed modes
+	if mode == "boosted" || mode == "top" {
+		page, _ := strconv.Atoi(r.URL.Query().Get("page"))
+		if page < 0 {
+			page = 0
+		}
+		const pageSize = 50
+
+		var ids []int64
+		var err error
+		if mode == "top" {
+			ids, err = app.GetTopFeedPostIDs(pageSize+1, page*pageSize)
+		} else {
+			ids, err = app.GetBoostedFeedPostIDs(uid, pageSize+1, page*pageSize)
+		}
+		if err != nil {
+			app.renderStatus(w, r, http.StatusInternalServerError, "Timeline Error", "Failed to load timeline.")
+			return
+		}
+
+		hasMore := len(ids) > pageSize
+		if hasMore {
+			ids = ids[:pageSize]
+		}
+
+		posts, err := app.loadPostsByIDs(ids)
+		if err != nil {
+			app.renderStatus(w, r, http.StatusInternalServerError, "Timeline Error", "Failed to load posts.")
+			return
+		}
+		app.HydratePosts(posts, uid)
+		app.hydratePostQuality(posts)
+
+		data.Posts = posts
+		data.HasMore = hasMore
+		if hasMore {
+			modeParam := fmt.Sprintf("mode=%s&page=%d", mode, page+1)
+			if activeTab == "following" {
+				data.LoadMoreURL = fmt.Sprintf("/?tab=following&%s", modeParam)
+			} else {
+				data.LoadMoreURL = fmt.Sprintf("/?%s", modeParam)
+			}
+		}
+
+		if r.Header.Get("HX-Request") == "true" && page > 0 {
+			app.renderFragment(w, data)
+			return
+		}
+		app.render(w, "timeline.html", data)
+		return
+	}
+
+	// Chronological feed (default, untouched)
 	if v := beforeCursor; v != "" {
 		beforeID, _ = strconv.ParseInt(v, 10, 64)
 	}
@@ -105,10 +174,6 @@ func (app *App) handleTimeline(w http.ResponseWriter, r *http.Request) {
 		posts = posts[:postsPerPage]
 	}
 
-	var uid int64
-	if user != nil {
-		uid = user.ID
-	}
 	app.HydratePosts(posts, uid)
 
 	data.Posts = posts

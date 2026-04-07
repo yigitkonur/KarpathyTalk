@@ -1,6 +1,6 @@
 {{define "postfragment"}}
 {{range .Posts}}
-<article class="post-card{{if hasaitag .Content}} ai-post{{end}}" id="post-{{.ID}}">
+<article class="post-card{{if .QualityClass}} quality-{{.QualityClass}}{{end}}{{if .IsFlagged}} flagged-post{{end}}{{if hasaitag .Content}} ai-post{{end}}" id="post-{{.ID}}">
     <div class="post-header">
         <a href="/user/{{.Author.Username}}" class="post-author">
             <img src="{{.Author.AvatarURL}}" alt="" class="avatar">

@@ -58,6 +58,9 @@ type Post struct {
 	ViewerRepostRevisionNumber int
 	// Timeline annotation
 	RepostedBy *User
+	// Quality indicators (populated by hydratePostQuality)
+	QualityClass string // "substantive", "low", or ""
+	IsFlagged    bool
 }
 
 type ActivityItem struct {
@@ -95,6 +98,7 @@ type PageData struct {
 	CancelURL    string
 	IsEditing    bool
 	ActiveTab    string
+	FeedMode     string
 	DocsHTML     string
 	DocsMarkdown string
 	Activity     []*ActivityItem

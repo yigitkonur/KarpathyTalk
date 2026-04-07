@@ -234,6 +234,15 @@ body.docs-view main.container {
     background: var(--ai-bg);
     border-color: var(--ai-border);
 }
+.quality-substantive {
+    border-left: 3px solid var(--accent);
+}
+.quality-low {
+    opacity: 0.75;
+}
+.flagged-post {
+    opacity: 0.6;
+}
 .ai-badge {
     display: inline-flex;
     align-items: center;

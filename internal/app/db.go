@@ -945,6 +945,242 @@ func (app *App) HydratePosts(posts []*Post, currentUserID int64) error {
 	return nil
 }
 
+// --- Weighted Feed ---
+
+// GetBoostedFeedPostIDs returns post IDs ranked by the gravity scoring formula.
+// Offset-based pagination (not cursor) because post scores shift as new posts
+// arrive — a post's rank is not stable across requests, making beforeID cursors
+// unreliable for a floating-score feed.
+func (app *App) GetBoostedFeedPostIDs(userID int64, limit, offset int) ([]int64, error) {
+	rows, err := app.DB.Query(`
+		SELECT p.id
+		FROM posts p
+		LEFT JOIN post_classifications pc ON pc.post_id = p.id
+		LEFT JOIN (
+			SELECT post_id, MIN(
+				CASE flag
+					WHEN 'promo-hard' THEN 0.05
+					WHEN 'hype-cycle' THEN 0.2
+					WHEN 'ai-slop' THEN 0.3
+					WHEN 'promo-soft' THEN 0.4
+					WHEN 'engagement-bait' THEN 0.5
+					WHEN 'karma-farm' THEN 0.5
+				END
+			) AS flag_mult
+			FROM post_flags GROUP BY post_id
+		) pf ON pf.post_id = p.id
+		LEFT JOIN (
+			SELECT pt.post_id, COUNT(*) AS match_count
+			FROM post_topics pt
+			JOIN user_topic_interests uti ON uti.topic = pt.topic AND uti.user_id = ?
+			GROUP BY pt.post_id
+		) tm ON tm.post_id = p.id
+		WHERE p.parent_post_id IS NULL
+		  AND p.created_at >= datetime('now', '-3 days')
+		  AND NOT EXISTS (
+			SELECT 1 FROM post_flags pf2
+			JOIN user_hidden_flags uhf ON uhf.flag = pf2.flag AND uhf.user_id = ?
+			WHERE pf2.post_id = p.id
+		  )
+		  AND NOT (
+			EXISTS (SELECT 1 FROM post_flags WHERE post_id = p.id AND flag = 'promo-hard')
+			AND (
+				(CASE COALESCE(pc.quality, 'average')
+					WHEN 'substantive' THEN 1.4 WHEN 'average' THEN 1.0 WHEN 'low' THEN 0.4
+				END)
+				* MIN(1.0 + COALESCE(tm.match_count, 0) * 0.3, 2.0)
+				* COALESCE(pf.flag_mult, 1.0)
+				+ (CASE COALESCE(pc.positive_signal, '')
+					WHEN 'technical-depth' THEN 0.4 WHEN 'lesson-learned' THEN 0.5
+					WHEN 'paper-share' THEN 0.3 WHEN 'code-release' THEN 0.4
+					WHEN 'open-question' THEN 0.2 ELSE 0.0
+				END)
+			) / pow(((unixepoch('now') - unixepoch(p.created_at)) / 3600.0 + 2.0), 1.6) < 0.1
+		  )
+		ORDER BY (
+			(CASE COALESCE(pc.quality, 'average')
+				WHEN 'substantive' THEN 1.4 WHEN 'average' THEN 1.0 WHEN 'low' THEN 0.4
+			END)
+			* MIN(1.0 + COALESCE(tm.match_count, 0) * 0.3, 2.0)
+			* COALESCE(pf.flag_mult, 1.0)
+			+ (CASE COALESCE(pc.positive_signal, '')
+				WHEN 'technical-depth' THEN 0.4 WHEN 'lesson-learned' THEN 0.5
+				WHEN 'paper-share' THEN 0.3 WHEN 'code-release' THEN 0.4
+				WHEN 'open-question' THEN 0.2 ELSE 0.0
+			END)
+		) / pow(((unixepoch('now') - unixepoch(p.created_at)) / 3600.0 + 2.0), 1.6) DESC
+		LIMIT ? OFFSET ?
+	`, userID, userID, limit, offset)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var ids []int64
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	return ids, rows.Err()
+}
+
+// GetTopFeedPostIDs returns post IDs ranked by quality in the last 24 hours.
+// No topic boost, no user-specific filtering — a universal "best of today" view.
+func (app *App) GetTopFeedPostIDs(limit, offset int) ([]int64, error) {
+	rows, err := app.DB.Query(`
+		SELECT p.id
+		FROM posts p
+		LEFT JOIN post_classifications pc ON pc.post_id = p.id
+		LEFT JOIN (
+			SELECT post_id, MIN(
+				CASE flag
+					WHEN 'promo-hard' THEN 0.05
+					WHEN 'hype-cycle' THEN 0.2
+					WHEN 'ai-slop' THEN 0.3
+					WHEN 'promo-soft' THEN 0.4
+					WHEN 'engagement-bait' THEN 0.5
+					WHEN 'karma-farm' THEN 0.5
+				END
+			) AS flag_mult
+			FROM post_flags GROUP BY post_id
+		) pf ON pf.post_id = p.id
+		WHERE p.parent_post_id IS NULL
+		  AND p.created_at >= datetime('now', '-1 day')
+		ORDER BY (
+			(CASE COALESCE(pc.quality, 'average')
+				WHEN 'substantive' THEN 1.4 WHEN 'average' THEN 1.0 WHEN 'low' THEN 0.4
+			END)
+			* COALESCE(pf.flag_mult, 1.0)
+			+ (CASE COALESCE(pc.positive_signal, '')
+				WHEN 'technical-depth' THEN 0.4 WHEN 'lesson-learned' THEN 0.5
+				WHEN 'paper-share' THEN 0.3 WHEN 'code-release' THEN 0.4
+				WHEN 'open-question' THEN 0.2 ELSE 0.0
+			END)
+		) / pow(((unixepoch('now') - unixepoch(p.created_at)) / 3600.0 + 2.0), 1.6) DESC
+		LIMIT ? OFFSET ?
+	`, limit, offset)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var ids []int64
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	return ids, rows.Err()
+}
+
+// GetUserFeedMode returns the user's preferred feed mode.
+// Returns "chronological" if no preference is set.
+func (app *App) GetUserFeedMode(userID int64) string {
+	var mode string
+	err := app.DB.QueryRow(`SELECT feed_mode FROM user_feed_settings WHERE user_id = ?`, userID).Scan(&mode)
+	if err != nil {
+		return "chronological"
+	}
+	return mode
+}
+
+// loadPostsByIDs loads posts by ID and preserves the input order.
+func (app *App) loadPostsByIDs(ids []int64) ([]*Post, error) {
+	if len(ids) == 0 {
+		return nil, nil
+	}
+
+	placeholders := make([]string, len(ids))
+	args := make([]any, len(ids))
+	for i, id := range ids {
+		placeholders[i] = "?"
+		args[i] = id
+	}
+	ph := strings.Join(placeholders, ",")
+
+	rows, err := app.DB.Query(`
+		SELECT id, author_id, content, content_html, parent_post_id, parent_post_revision_id,
+		       quote_of_id, quote_of_revision_id,
+		       created_at, edited_at, like_count, repost_count, comment_count,
+		       current_revision_id, revision_count
+		FROM posts WHERE id IN (`+ph+`)
+	`, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	unordered, err := app.scanPosts(rows)
+	if err != nil {
+		return nil, err
+	}
+
+	byID := make(map[int64]*Post, len(unordered))
+	for _, p := range unordered {
+		byID[p.ID] = p
+	}
+	ordered := make([]*Post, 0, len(ids))
+	for _, id := range ids {
+		if p, ok := byID[id]; ok {
+			ordered = append(ordered, p)
+		}
+	}
+	return ordered, nil
+}
+
+// hydratePostQuality sets QualityClass and IsFlagged on posts.
+func (app *App) hydratePostQuality(posts []*Post) {
+	if len(posts) == 0 {
+		return
+	}
+
+	placeholders := make([]string, len(posts))
+	args := make([]any, len(posts))
+	for i, p := range posts {
+		placeholders[i] = "?"
+		args[i] = p.ID
+	}
+	ph := strings.Join(placeholders, ",")
+
+	qualityMap := make(map[int64]string)
+	rows, err := app.DB.Query(`SELECT post_id, quality FROM post_classifications WHERE post_id IN (`+ph+`)`, args...)
+	if err == nil {
+		defer rows.Close()
+		for rows.Next() {
+			var pid int64
+			var q string
+			rows.Scan(&pid, &q)
+			qualityMap[pid] = q
+		}
+	}
+
+	flaggedSet := make(map[int64]bool)
+	rows2, err := app.DB.Query(`SELECT DISTINCT post_id FROM post_flags WHERE post_id IN (`+ph+`)`, args...)
+	if err == nil {
+		defer rows2.Close()
+		for rows2.Next() {
+			var pid int64
+			rows2.Scan(&pid)
+			flaggedSet[pid] = true
+		}
+	}
+
+	for _, p := range posts {
+		switch qualityMap[p.ID] {
+		case "substantive":
+			p.QualityClass = "substantive"
+		case "low":
+			p.QualityClass = "low"
+		}
+		p.IsFlagged = flaggedSet[p.ID]
+	}
+}
+
 func (app *App) DeletePost(postID, authorID int64) error {
 	tx, err := app.DB.Begin()
 	if err != nil {
