@@ -304,6 +304,7 @@ func (app *App) handleViewPost(w http.ResponseWriter, r *http.Request) {
 		uid = user.ID
 	}
 	app.HydratePosts([]*Post{post}, uid)
+	app.hydratePostMetadata([]*Post{post})
 
 	replies, err := app.GetReplies(id)
 	if err != nil {
@@ -311,6 +312,7 @@ func (app *App) handleViewPost(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	app.HydratePosts(replies, uid)
+	app.hydratePostMetadata(replies)
 	if user != nil && post.IsReposted {
 		if revisionID, err := app.GetRepostRevisionID(user.ID, post.ID); err == nil {
 			post.ViewerRepostRevisionID = revisionID
@@ -360,6 +362,7 @@ func (app *App) handleViewPostRevision(w http.ResponseWriter, r *http.Request) {
 		uid = user.ID
 	}
 	app.HydratePosts([]*Post{post}, uid)
+	app.hydratePostMetadata([]*Post{post})
 
 	replies, err := app.GetReplies(id)
 	if err != nil {
@@ -367,6 +370,7 @@ func (app *App) handleViewPostRevision(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	app.HydratePosts(replies, uid)
+	app.hydratePostMetadata(replies)
 	if user != nil && post.IsReposted {
 		if revisionID, err := app.GetRepostRevisionID(user.ID, post.ID); err == nil {
 			post.ViewerRepostRevisionID = revisionID
@@ -408,6 +412,7 @@ func (app *App) handlePostRevisions(w http.ResponseWriter, r *http.Request) {
 		uid = user.ID
 	}
 	app.HydratePosts([]*Post{post}, uid)
+	app.hydratePostMetadata([]*Post{post})
 
 	app.render(w, "revisions.html", &PageData{
 		CurrentUser: user,
@@ -907,6 +912,7 @@ func (app *App) handleBookmarks(w http.ResponseWriter, r *http.Request) {
 	}
 
 	app.HydratePosts(posts, user.ID)
+	app.hydratePostMetadata(posts)
 
 	data := &PageData{
 		CurrentUser: user,
@@ -1144,6 +1150,7 @@ func (app *App) handleProfile(w http.ResponseWriter, r *http.Request) {
 		uid = user.ID
 	}
 	app.HydratePosts(posts, uid)
+	app.hydratePostMetadata(posts)
 
 	data := &PageData{
 		CurrentUser: user,

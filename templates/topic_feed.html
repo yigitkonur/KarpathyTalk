@@ -41,16 +41,88 @@
             </div>
             <template id="copy-post-{{.ID}}-{{.RevisionNumber}}">{{.Content}}</template>
             {{if shouldtruncate .Content}}
-            <button class="continue-link" data-post-id="{{.ID}}">Continue reading</button>
+            <button type="button" class="continue-link" data-expand-label="Continue reading" data-collapse-label="Show less">Continue reading</button>
+            {{end}}
+
+            {{if .QuotedPost}}
+            <div class="quoted-post{{if hasaitag .QuotedPost.Content}} ai-post{{end}}">
+                <div class="post-header">
+                    <a href="/user/{{.QuotedPost.Author.Username}}" class="post-author">
+                        <img src="{{.QuotedPost.Author.AvatarURL}}" alt="" class="avatar-sm">
+                        <strong>{{.QuotedPost.Author.DisplayName}}</strong>
+                        <span class="username">@{{.QuotedPost.Author.Username}}</span>
+                    </a>
+                </div>
+                <div class="post-body markdown-body">
+                    {{raw .QuotedPost.ContentHTML}}
+                </div>
+                <div class="revision-meta">
+                    Quoted revision {{.QuotedPost.RevisionNumber}}
+                    {{if gt .QuotedPost.RevisionCount .QuotedPost.RevisionNumber}}
+                    <span class="stale-indicator">Current revision is {{.QuotedPost.RevisionCount}}</span>
+                    {{end}}
+                </div>
+            </div>
             {{end}}
 
             <div class="post-actions">
                 <a href="/posts/{{.ID}}" class="action-btn comment-btn" title="Reply">
                     <svg class="icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg> <span class="count">{{.ReplyCount}}</span>
                 </a>
+
+                {{if $.CurrentUser}}
+                <button class="action-btn repost-btn{{if .IsReposted}} active{{end}}"
+                        hx-post="/posts/{{.ID}}/repost" hx-vals='{"revision_id":"{{.RevisionID}}"}' hx-swap="outerHTML" title="Repost">
+                    <svg class="icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M17 1l4 4-4 4"/><path d="M3 11V9a4 4 0 0 1 4-4h14"/><path d="M7 23l-4-4 4-4"/><path d="M21 13v2a4 4 0 0 1-4 4H3"/></svg> <span class="count">{{.RepostCount}}</span>
+                </button>
+
+                <button class="action-btn like-btn{{if .IsLiked}} active{{end}}"
+                        hx-post="/posts/{{.ID}}/like" hx-swap="outerHTML" title="Like">
+                    <svg class="icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M20.84 4.61a5.5 5.5 0 0 0-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 0 0-7.78 7.78l1.06 1.06L12 21.23l7.78-7.78 1.06-1.06a5.5 5.5 0 0 0 0-7.78z"/></svg> <span class="count">{{.LikeCount}}</span>
+                </button>
+
+                <a href="/compose?quote={{.ID}}" class="action-btn quote-btn" title="Quote Post">
+                    <svg class="icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/><path d="M8 8h2v3H8z M13 8h2v3h-2z"/></svg>
+                </a>
+                <button class="action-btn bookmark-btn{{if .IsBookmarked}} active{{end}}" hx-post="/posts/{{.ID}}/bookmark" hx-swap="outerHTML" title="Bookmark">
+                    <svg class="icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"/></svg>
+                </button>
+                {{if .FeedbackLabel}}
+                <span class="feedback-wrap" id="feedback-{{.ID}}">
+                    {{if .FeedbackLocked}}<button class="action-btn feedback-btn active" title="Reported" disabled><svg class="icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M4 15s1-1 4-1 5 2 8 2 4-1 4-1V3s-1 1-4 1-5-2-8-2-4 1-4 1z"/><line x1="4" y1="22" x2="4" y2="15"/></svg></button>{{else}}<button class="action-btn feedback-btn active" title="Undo report" hx-delete="/posts/{{.ID}}/feedback" hx-target="#feedback-{{.ID}}" hx-swap="outerHTML"><svg class="icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M4 15s1-1 4-1 5 2 8 2 4-1 4-1V3s-1 1-4 1-5-2-8-2-4 1-4 1z"/><line x1="4" y1="22" x2="4" y2="15"/></svg></button>{{end}}
+                </span>
+                {{else}}
+                <span class="feedback-wrap" id="feedback-{{.ID}}">
+                    <button class="action-btn feedback-btn" title="Report" onclick="this.nextElementSibling.toggleAttribute('hidden')"><svg class="icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M4 15s1-1 4-1 5 2 8 2 4-1 4-1V3s-1 1-4 1-5-2-8-2-4 1-4 1z"/><line x1="4" y1="22" x2="4" y2="15"/></svg></button>
+                    <span class="feedback-picker" hidden>
+                        <button class="feedback-opt" hx-post="/posts/{{.ID}}/feedback" hx-vals='{"label":"ai-slop"}' hx-target="#feedback-{{.ID}}" hx-swap="outerHTML">ai slop</button>
+                        <button class="feedback-opt" hx-post="/posts/{{.ID}}/feedback" hx-vals='{"label":"promo"}' hx-target="#feedback-{{.ID}}" hx-swap="outerHTML">promo</button>
+                        <button class="feedback-opt" hx-post="/posts/{{.ID}}/feedback" hx-vals='{"label":"hype"}' hx-target="#feedback-{{.ID}}" hx-swap="outerHTML">hype</button>
+                        <button class="feedback-opt" hx-post="/posts/{{.ID}}/feedback" hx-vals='{"label":"low-effort"}' hx-target="#feedback-{{.ID}}" hx-swap="outerHTML">low effort</button>
+                        <button class="feedback-opt" hx-post="/posts/{{.ID}}/feedback" hx-vals='{"label":"off-topic"}' hx-target="#feedback-{{.ID}}" hx-swap="outerHTML">off-topic</button>
+                    </span>
+                </span>
+                {{end}}
                 <a href="/posts/{{.ID}}" class="action-btn" title="Open Post">
                     <svg class="icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M14 3h7v7"/><path d="M10 14L21 3"/><path d="M21 14v4a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/></svg>
                 </a>
+                <button class="action-btn copy-btn" title="Copy Markdown" data-copy-source="copy-post-{{.ID}}-{{.RevisionNumber}}" data-copy-post-id="{{.ID}}" data-copy-revision="{{.RevisionNumber}}">
+                    <svg class="icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
+                </button>
+                {{else}}
+                <span class="action-btn repost-btn" title="Repost">
+                    <svg class="icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M17 1l4 4-4 4"/><path d="M3 11V9a4 4 0 0 1 4-4h14"/><path d="M7 23l-4-4 4-4"/><path d="M21 13v2a4 4 0 0 1-4 4H3"/></svg> <span class="count">{{.RepostCount}}</span>
+                </span>
+                <span class="action-btn like-btn" title="Like">
+                    <svg class="icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M20.84 4.61a5.5 5.5 0 0 0-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 0 0-7.78 7.78l1.06 1.06L12 21.23l7.78-7.78 1.06-1.06a5.5 5.5 0 0 0 0-7.78z"/></svg> <span class="count">{{.LikeCount}}</span>
+                </span>
+                <a href="/posts/{{.ID}}" class="action-btn" title="Open Post">
+                    <svg class="icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M14 3h7v7"/><path d="M10 14L21 3"/><path d="M21 14v4a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/></svg>
+                </a>
+                <button class="action-btn copy-btn" title="Copy Markdown" data-copy-source="copy-post-{{.ID}}-{{.RevisionNumber}}" data-copy-post-id="{{.ID}}" data-copy-revision="{{.RevisionNumber}}">
+                    <svg class="icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
+                </button>
+                {{end}}
             </div>
         </article>
         {{end}}

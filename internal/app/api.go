@@ -539,7 +539,8 @@ func (app *App) handleAPIFeed(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	// min_quality filter (threshold)
+	// min_quality filter (threshold). "low" means all posts including unclassified,
+	// so we only add a filter for "substantive" and "average".
 	if minQuality := strings.TrimSpace(r.URL.Query().Get("min_quality")); minQuality != "" {
 		var allowed []string
 		switch minQuality {
@@ -547,8 +548,7 @@ func (app *App) handleAPIFeed(w http.ResponseWriter, r *http.Request) {
 			allowed = []string{"substantive"}
 		case "average":
 			allowed = []string{"substantive", "average"}
-		case "low":
-			allowed = []string{"substantive", "average", "low"}
+		// "low" — no filter, include all posts including unclassified
 		}
 		if len(allowed) > 0 {
 			ph := make([]string, len(allowed))

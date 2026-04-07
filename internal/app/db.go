@@ -1325,6 +1325,20 @@ func (app *App) GetTopicTopPostIDs(topic string, limit, offset int) ([]int64, er
 		WHERE p.parent_post_id IS NULL
 		  AND p.created_at >= datetime('now', '-1 day')
 		  AND EXISTS (SELECT 1 FROM post_topics WHERE post_id = p.id AND topic = ?)
+		  AND NOT (
+			EXISTS (SELECT 1 FROM post_flags WHERE post_id = p.id AND flag = 'promo-hard')
+			AND (
+				(CASE COALESCE(pc.quality, 'average')
+					WHEN 'substantive' THEN 1.4 WHEN 'average' THEN 1.0 WHEN 'low' THEN 0.4
+				END)
+				* COALESCE(pf.flag_mult, 1.0)
+				+ (CASE COALESCE(pc.positive_signal, '')
+					WHEN 'technical-depth' THEN 0.4 WHEN 'lesson-learned' THEN 0.5
+					WHEN 'paper-share' THEN 0.3 WHEN 'code-release' THEN 0.4
+					WHEN 'open-question' THEN 0.2 ELSE 0.0
+				END)
+			) / pow(((unixepoch('now') - unixepoch(p.created_at)) / 3600.0 + 2.0), 1.6) < 0.1
+		  )
 		ORDER BY (
 			(CASE COALESCE(pc.quality, 'average')
 				WHEN 'substantive' THEN 1.4 WHEN 'average' THEN 1.0 WHEN 'low' THEN 0.4
