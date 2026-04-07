@@ -1,23 +1,23 @@
 package app
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"time"
-
-	openai "github.com/sashabaranov/go-openai"
-	"github.com/sashabaranov/go-openai/jsonschema"
 )
 
 const (
-	classifyQueueSize = 256
-	primaryModel      = "openai/gpt-oss-20b:free"
-	fallbackModel     = "meta-llama/llama-3.3-70b-instruct:free"
-	classifyMaxTokens = 120
+	classifyQueueSize  = 256
+	primaryModel       = "openai/gpt-oss-20b:free"
+	fallbackModel      = "meta-llama/llama-3.3-70b-instruct:free"
+	classifyMaxTokens  = 120
+	openRouterEndpoint = "https://openrouter.ai/api/v1/chat/completions"
+	sweepInterval      = 5 * time.Minute
 )
 
 var (
@@ -43,8 +43,9 @@ var (
 
 // ClassifyJob represents a post that needs LLM classification.
 type ClassifyJob struct {
-	PostID  int64
-	Content string
+	PostID     int64
+	RevisionID int64
+	Content    string
 }
 
 type classifyResult struct {
@@ -76,32 +77,6 @@ confidence: 0.0-1.0
 
 post: %s`
 
-var classifySchema = &jsonschema.Definition{
-	Type: jsonschema.Object,
-	Properties: map[string]jsonschema.Definition{
-		"topics": {
-			Type:  jsonschema.Array,
-			Items: &jsonschema.Definition{Type: jsonschema.String},
-		},
-		"quality": {
-			Type: jsonschema.String,
-			Enum: []string{"substantive", "average", "low"},
-		},
-		"flags": {
-			Type:  jsonschema.Array,
-			Items: &jsonschema.Definition{Type: jsonschema.String},
-		},
-		"positive": {
-			Type: jsonschema.String,
-		},
-		"confidence": {
-			Type: jsonschema.Number,
-		},
-	},
-	Required:             []string{"topics", "quality", "flags", "confidence"},
-	AdditionalProperties: false,
-}
-
 // EnqueueClassify sends a job to the classifier queue.
 // No-op if the classifier is not running.
 func (app *App) EnqueueClassify(job ClassifyJob) {
@@ -116,12 +91,10 @@ func (app *App) EnqueueClassify(job ClassifyJob) {
 }
 
 func (app *App) startClassifier(apiKey string) {
-	config := openai.DefaultConfig(apiKey)
-	config.BaseURL = "https://openrouter.ai/api/v1"
-	app.llmClient = openai.NewClientWithConfig(config)
+	app.openRouterKey = apiKey
 	app.classifyQueue = make(chan ClassifyJob, classifyQueueSize)
 	go app.classifyWorker()
-	go app.classifySweep()
+	go app.classifySweepLoop()
 }
 
 func (app *App) classifyWorker() {
@@ -139,6 +112,18 @@ func (app *App) processClassifyJob(job ClassifyJob) {
 		}
 	}()
 
+	// Check if this job is still current — skip if the post has been
+	// edited since this job was enqueued (a newer job will follow).
+	var currentRevID int64
+	if err := app.DB.QueryRow(`SELECT current_revision_id FROM posts WHERE id = ?`, job.PostID).Scan(&currentRevID); err != nil {
+		msg := fmt.Sprintf("post %d: lookup revision: %v", job.PostID, err)
+		fmt.Fprintf(os.Stderr, "classifier: %s\n", msg)
+		return
+	}
+	if currentRevID != job.RevisionID {
+		return // stale job, a newer one is queued or will be
+	}
+
 	result, model, err := app.tryClassify(job.Content)
 	if err != nil {
 		if isRateLimited(err) {
@@ -151,7 +136,7 @@ func (app *App) processClassifyJob(job ClassifyJob) {
 		return
 	}
 
-	if err := app.writeClassification(job.PostID, result, model); err != nil {
+	if err := app.writeClassification(job.PostID, job.RevisionID, result, model); err != nil {
 		msg := fmt.Sprintf("post %d: write: %v", job.PostID, err)
 		fmt.Fprintf(os.Stderr, "classifier: %s\n", msg)
 		app.setClassifyError(msg)
@@ -186,53 +171,134 @@ func (app *App) callWithRetry(content, model string) (*classifyResult, error) {
 	return app.callOpenRouter(content, model)
 }
 
+type openRouterRequest struct {
+	Model          string                 `json:"model"`
+	MaxTokens      int                    `json:"max_tokens"`
+	ResponseFormat map[string]any         `json:"response_format"`
+	Messages       []openRouterMessage    `json:"messages"`
+}
+
+type openRouterMessage struct {
+	Role    string `json:"role"`
+	Content string `json:"content"`
+}
+
+type openRouterResponse struct {
+	Choices []struct {
+		Message struct {
+			Content string `json:"content"`
+		} `json:"message"`
+	} `json:"choices"`
+	Error *struct {
+		Message string `json:"message"`
+	} `json:"error"`
+}
+
+var classifySchemaJSON = map[string]any{
+	"type": "object",
+	"properties": map[string]any{
+		"topics": map[string]any{
+			"type":  "array",
+			"items": map[string]any{"type": "string"},
+		},
+		"quality": map[string]any{
+			"type": "string",
+			"enum": []string{"substantive", "average", "low"},
+		},
+		"flags": map[string]any{
+			"type":  "array",
+			"items": map[string]any{"type": "string"},
+		},
+		"positive": map[string]any{
+			"type": "string",
+		},
+		"confidence": map[string]any{
+			"type": "number",
+		},
+	},
+	"required":             []string{"topics", "quality", "flags", "confidence"},
+	"additionalProperties": false,
+}
+
 func (app *App) callOpenRouter(content, model string) (*classifyResult, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
-	resp, err := app.llmClient.CreateChatCompletion(ctx, openai.ChatCompletionRequest{
+	reqBody := openRouterRequest{
 		Model:     model,
 		MaxTokens: classifyMaxTokens,
-		ResponseFormat: &openai.ChatCompletionResponseFormat{
-			Type: openai.ChatCompletionResponseFormatTypeJSONSchema,
-			JSONSchema: &openai.ChatCompletionResponseFormatJSONSchema{
-				Name:   "classification",
-				Strict: true,
-				Schema: classifySchema,
+		ResponseFormat: map[string]any{
+			"type": "json_schema",
+			"json_schema": map[string]any{
+				"name":   "classification",
+				"strict": true,
+				"schema": classifySchemaJSON,
 			},
 		},
-		Messages: []openai.ChatCompletionMessage{
-			{Role: openai.ChatMessageRoleUser, Content: fmt.Sprintf(classifyPrompt, content)},
+		Messages: []openRouterMessage{
+			{Role: "user", Content: fmt.Sprintf(classifyPrompt, content)},
 		},
-	})
+	}
+
+	body, err := json.Marshal(reqBody)
+	if err != nil {
+		return nil, fmt.Errorf("marshal request: %w", err)
+	}
+
+	req, err := http.NewRequestWithContext(ctx, "POST", openRouterEndpoint, bytes.NewReader(body))
 	if err != nil {
 		return nil, err
 	}
+	req.Header.Set("Authorization", "Bearer "+app.openRouterKey)
+	req.Header.Set("Content-Type", "application/json")
 
-	if len(resp.Choices) == 0 {
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+
+	respBody, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return nil, fmt.Errorf("read response: %w", err)
+	}
+
+	if resp.StatusCode == http.StatusTooManyRequests {
+		return nil, &rateLimitError{}
+	}
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("status %d: %s", resp.StatusCode, string(respBody))
+	}
+
+	var orResp openRouterResponse
+	if err := json.Unmarshal(respBody, &orResp); err != nil {
+		return nil, fmt.Errorf("parse response: %w", err)
+	}
+
+	if orResp.Error != nil {
+		return nil, fmt.Errorf("api error: %s", orResp.Error.Message)
+	}
+	if len(orResp.Choices) == 0 {
 		return nil, fmt.Errorf("no choices in response")
 	}
 
 	var result classifyResult
-	if err := json.Unmarshal([]byte(resp.Choices[0].Message.Content), &result); err != nil {
-		return nil, fmt.Errorf("parse response: %w", err)
+	if err := json.Unmarshal([]byte(orResp.Choices[0].Message.Content), &result); err != nil {
+		return nil, fmt.Errorf("parse classification: %w", err)
 	}
 	return &result, nil
 }
 
+type rateLimitError struct{}
+
+func (e *rateLimitError) Error() string { return "rate limited (429)" }
+
 func isRateLimited(err error) bool {
-	var apiErr *openai.APIError
-	if errors.As(err, &apiErr) && apiErr.HTTPStatusCode == http.StatusTooManyRequests {
-		return true
-	}
-	var reqErr *openai.RequestError
-	if errors.As(err, &reqErr) && reqErr.HTTPStatusCode == http.StatusTooManyRequests {
-		return true
-	}
-	return false
+	_, ok := err.(*rateLimitError)
+	return ok
 }
 
-func (app *App) writeClassification(postID int64, result *classifyResult, model string) error {
+func (app *App) writeClassification(postID, revisionID int64, result *classifyResult, model string) error {
 	// Validate
 	if !validQuality[result.Quality] {
 		return fmt.Errorf("invalid quality %q", result.Quality)
@@ -268,16 +334,21 @@ func (app *App) writeClassification(postID int64, result *classifyResult, model 
 		confidence = 1
 	}
 
-	var revisionID *int64
-	if err := app.DB.QueryRow(`SELECT current_revision_id FROM posts WHERE id = ?`, postID).Scan(&revisionID); err != nil {
-		return fmt.Errorf("lookup revision: %w", err)
-	}
-
 	tx, err := app.DB.Begin()
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
+
+	// Final stale check inside the tx: if the revision has advanced
+	// since we started classifying, abort.
+	var currentRevID int64
+	if err := tx.QueryRow(`SELECT current_revision_id FROM posts WHERE id = ?`, postID).Scan(&currentRevID); err != nil {
+		return fmt.Errorf("lookup revision: %w", err)
+	}
+	if currentRevID != revisionID {
+		return nil // stale — a newer classification will follow
+	}
 
 	if _, err := tx.Exec(`DELETE FROM post_topics WHERE post_id = ?`, postID); err != nil {
 		return err
@@ -308,9 +379,17 @@ func (app *App) writeClassification(postID int64, result *classifyResult, model 
 	return tx.Commit()
 }
 
+func (app *App) classifySweepLoop() {
+	app.classifySweep()
+	for {
+		time.Sleep(sweepInterval)
+		app.classifySweep()
+	}
+}
+
 func (app *App) classifySweep() {
 	rows, err := app.DB.Query(`
-		SELECT p.id, p.content
+		SELECT p.id, p.content, p.current_revision_id
 		FROM posts p
 		LEFT JOIN post_classifications pc ON pc.post_id = p.id
 		WHERE pc.post_id IS NULL
@@ -326,13 +405,13 @@ func (app *App) classifySweep() {
 
 	var count int
 	for rows.Next() {
-		var id int64
+		var id, revID int64
 		var content string
-		if err := rows.Scan(&id, &content); err != nil {
+		if err := rows.Scan(&id, &content, &revID); err != nil {
 			fmt.Fprintf(os.Stderr, "classifier: sweep scan: %v\n", err)
 			continue
 		}
-		app.EnqueueClassify(ClassifyJob{PostID: id, Content: content})
+		app.EnqueueClassify(ClassifyJob{PostID: id, RevisionID: revID, Content: content})
 		count++
 	}
 	if count > 0 {

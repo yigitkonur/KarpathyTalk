@@ -8,8 +8,6 @@ import (
 	"os"
 	"sync"
 	"time"
-
-	openai "github.com/sashabaranov/go-openai"
 )
 
 type App struct {
@@ -21,7 +19,7 @@ type App struct {
 	RateLimiter        *IPRateLimiter
 	Taxonomy           []Topic
 	classifyQueue      chan ClassifyJob
-	llmClient          *openai.Client
+	openRouterKey      string
 	classifyError      struct {
 		sync.Mutex
 		msg string
