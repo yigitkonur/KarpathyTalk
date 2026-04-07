@@ -234,6 +234,19 @@ body.docs-view main.container {
     background: var(--ai-bg);
     border-color: var(--ai-border);
 }
+.feed-mode-chip {
+    display: inline-flex;
+    align-items: center;
+    padding: 2px 8px;
+    border-radius: 999px;
+    background: var(--info-bg);
+    border: 1px solid var(--info-border);
+    color: var(--info-text);
+    font-size: 0.7rem;
+    font-weight: 600;
+    letter-spacing: 0.02em;
+    margin-left: 4px;
+}
 .quality-substantive {
     border-left: 3px solid var(--accent);
 }

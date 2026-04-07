@@ -8,19 +8,22 @@ import (
 	"time"
 )
 
-func BenchmarkBoostedFeed(b *testing.B) {
-	dbPath := filepath.Join(b.TempDir(), "bench.db")
+// setupFeedBenchDB creates a test DB with 5000 posts, varied classifications,
+// topics, flags, and a user with topic interests and hidden flags.
+// Returns the app and user ID.
+func setupFeedBenchDB(t testing.TB) (*App, int64) {
+	t.Helper()
+	dbPath := filepath.Join(t.TempDir(), "bench.db")
 	db, err := InitDB(dbPath)
 	if err != nil {
-		b.Fatalf("InitDB: %v", err)
+		t.Fatalf("InitDB: %v", err)
 	}
-	b.Cleanup(func() { db.Close() })
+	t.Cleanup(func() { db.Close() })
 	app := &App{DB: db}
 
-	// Create test user with topic interests and hidden flags
 	_, err = db.Exec(`INSERT INTO users (github_id, username, display_name) VALUES (1, 'bench', 'Bench')`)
 	if err != nil {
-		b.Fatal(err)
+		t.Fatal(err)
 	}
 	userID := int64(1)
 	for _, topic := range []string{"llm", "agents", "inference", "training", "code"} {
@@ -29,7 +32,6 @@ func BenchmarkBoostedFeed(b *testing.B) {
 	db.Exec(`INSERT INTO user_hidden_flags (user_id, flag) VALUES (?, ?)`, userID, "promo-hard")
 	db.Exec(`INSERT INTO user_hidden_flags (user_id, flag) VALUES (?, ?)`, userID, "ai-slop")
 
-	// Insert 5000 posts spread over 72 hours
 	now := time.Now()
 	topics := []string{"llm", "training", "inference", "agents", "evals", "hardware", "safety", "code", "data", "research"}
 	qualities := []string{"substantive", "average", "low"}
@@ -38,7 +40,7 @@ func BenchmarkBoostedFeed(b *testing.B) {
 
 	tx, _ := db.Begin()
 	for i := 0; i < 5000; i++ {
-		age := time.Duration(i*52) * time.Second // spread over ~72h
+		age := time.Duration(i*52) * time.Second
 		createdAt := now.Add(-age)
 		content := fmt.Sprintf("Post %d about %s", i, topics[i%len(topics)])
 		html := "<p>" + content + "</p>"
@@ -52,7 +54,6 @@ func BenchmarkBoostedFeed(b *testing.B) {
 		revID, _ := revRes.LastInsertId()
 		tx.Exec(`UPDATE posts SET current_revision_id = ? WHERE id = ?`, revID, postID)
 
-		// Classify ~80% of posts
 		if i%5 != 0 {
 			q := qualities[i%len(qualities)]
 			var pos *string
@@ -63,7 +64,6 @@ func BenchmarkBoostedFeed(b *testing.B) {
 				postID, q, pos, revID)
 		}
 
-		// Topics for ~70%
 		if i%10 != 0 {
 			tx.Exec(`INSERT INTO post_topics (post_id, topic) VALUES (?, ?)`, postID, topics[i%len(topics)])
 			if i%3 == 0 {
@@ -71,38 +71,50 @@ func BenchmarkBoostedFeed(b *testing.B) {
 			}
 		}
 
-		// Flags for ~10%
 		if i%10 == 0 {
 			tx.Exec(`INSERT INTO post_flags (post_id, flag) VALUES (?, ?)`, postID, flags[i%len(flags)])
 		}
 	}
 	tx.Commit()
+	return app, userID
+}
 
-	// Standard Go benchmark (mean ns/op)
-	b.Run("mean", func(b *testing.B) {
-		for i := 0; i < b.N; i++ {
-			ids, err := app.GetBoostedFeedPostIDs(userID, 50, 0)
-			if err != nil {
-				b.Fatal(err)
-			}
-			_ = ids
-		}
-	})
+func TestBoostedFeedQueryTime(t *testing.T) {
+	app, userID := setupFeedBenchDB(t)
 
-	// P95 measurement
-	b.Run("p95", func(b *testing.B) {
-		const samples = 200
-		durations := make([]time.Duration, samples)
-		for i := 0; i < samples; i++ {
-			start := time.Now()
-			_, err := app.GetBoostedFeedPostIDs(userID, 50, 0)
-			durations[i] = time.Since(start)
-			if err != nil {
-				b.Fatal(err)
-			}
+	const samples = 100
+	const maxP95 = 50 * time.Millisecond
+
+	durations := make([]time.Duration, samples)
+	for i := 0; i < samples; i++ {
+		start := time.Now()
+		ids, err := app.GetBoostedFeedPostIDs(userID, 50, 0)
+		durations[i] = time.Since(start)
+		if err != nil {
+			t.Fatalf("GetBoostedFeedPostIDs: %v", err)
 		}
-		sort.Slice(durations, func(i, j int) bool { return durations[i] < durations[j] })
-		p95 := durations[int(float64(samples)*0.95)]
-		b.ReportMetric(float64(p95.Microseconds()), "p95-µs")
-	})
+		if i == 0 && len(ids) == 0 {
+			t.Fatal("boosted feed returned 0 posts from 5000-post DB")
+		}
+	}
+
+	sort.Slice(durations, func(i, j int) bool { return durations[i] < durations[j] })
+	p95 := durations[int(float64(samples)*0.95)]
+	t.Logf("boosted feed p95: %v (limit: %v)", p95, maxP95)
+	if p95 > maxP95 {
+		t.Fatalf("p95 query time %v exceeds %v", p95, maxP95)
+	}
+}
+
+func BenchmarkBoostedFeed(b *testing.B) {
+	app, userID := setupFeedBenchDB(b)
+
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		ids, err := app.GetBoostedFeedPostIDs(userID, 50, 0)
+		if err != nil {
+			b.Fatal(err)
+		}
+		_ = ids
+	}
 }
