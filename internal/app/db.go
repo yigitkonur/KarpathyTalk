@@ -951,7 +951,17 @@ func (app *App) HydratePosts(posts []*Post, currentUserID int64) error {
 // Offset-based pagination (not cursor) because post scores shift as new posts
 // arrive — a post's rank is not stable across requests, making beforeID cursors
 // unreliable for a floating-score feed.
-func (app *App) GetBoostedFeedPostIDs(userID int64, limit, offset int) ([]int64, error) {
+func (app *App) GetBoostedFeedPostIDs(userID int64, followingOnly bool, limit, offset int) ([]int64, error) {
+	followingClause := ""
+	var args []any
+	args = append(args, userID, userID) // for topic match + hidden flags subqueries
+
+	if followingOnly && userID > 0 {
+		followingClause = `AND (p.author_id = ? OR p.author_id IN (SELECT following_id FROM follows WHERE follower_id = ?))`
+		args = append(args, userID, userID)
+	}
+	args = append(args, limit, offset)
+
 	rows, err := app.DB.Query(`
 		SELECT p.id
 		FROM posts p
@@ -977,6 +987,7 @@ func (app *App) GetBoostedFeedPostIDs(userID int64, limit, offset int) ([]int64,
 		) tm ON tm.post_id = p.id
 		WHERE p.parent_post_id IS NULL
 		  AND p.created_at >= datetime('now', '-3 days')
+		  `+followingClause+`
 		  AND NOT EXISTS (
 			SELECT 1 FROM post_flags pf2
 			JOIN user_hidden_flags uhf ON uhf.flag = pf2.flag AND uhf.user_id = ?
@@ -1008,9 +1019,10 @@ func (app *App) GetBoostedFeedPostIDs(userID int64, limit, offset int) ([]int64,
 				WHEN 'paper-share' THEN 0.3 WHEN 'code-release' THEN 0.4
 				WHEN 'open-question' THEN 0.2 ELSE 0.0
 			END)
-		) / pow(((unixepoch('now') - unixepoch(p.created_at)) / 3600.0 + 2.0), 1.6) DESC
+		) / pow(((unixepoch('now') - unixepoch(p.created_at)) / 3600.0 + 2.0), 1.6) DESC,
+		p.id DESC
 		LIMIT ? OFFSET ?
-	`, userID, userID, limit, offset)
+	`, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -1029,7 +1041,16 @@ func (app *App) GetBoostedFeedPostIDs(userID int64, limit, offset int) ([]int64,
 
 // GetTopFeedPostIDs returns post IDs ranked by quality in the last 24 hours.
 // No topic boost, no user-specific filtering — a universal "best of today" view.
-func (app *App) GetTopFeedPostIDs(limit, offset int) ([]int64, error) {
+func (app *App) GetTopFeedPostIDs(followUserID int64, limit, offset int) ([]int64, error) {
+	followingClause := ""
+	var args []any
+
+	if followUserID > 0 {
+		followingClause = `AND (p.author_id = ? OR p.author_id IN (SELECT following_id FROM follows WHERE follower_id = ?))`
+		args = append(args, followUserID, followUserID)
+	}
+	args = append(args, limit, offset)
+
 	rows, err := app.DB.Query(`
 		SELECT p.id
 		FROM posts p
@@ -1049,6 +1070,7 @@ func (app *App) GetTopFeedPostIDs(limit, offset int) ([]int64, error) {
 		) pf ON pf.post_id = p.id
 		WHERE p.parent_post_id IS NULL
 		  AND p.created_at >= datetime('now', '-1 day')
+		  `+followingClause+`
 		ORDER BY (
 			(CASE COALESCE(pc.quality, 'average')
 				WHEN 'substantive' THEN 1.4 WHEN 'average' THEN 1.0 WHEN 'low' THEN 0.4
@@ -1059,9 +1081,10 @@ func (app *App) GetTopFeedPostIDs(limit, offset int) ([]int64, error) {
 				WHEN 'paper-share' THEN 0.3 WHEN 'code-release' THEN 0.4
 				WHEN 'open-question' THEN 0.2 ELSE 0.0
 			END)
-		) / pow(((unixepoch('now') - unixepoch(p.created_at)) / 3600.0 + 2.0), 1.6) DESC
+		) / pow(((unixepoch('now') - unixepoch(p.created_at)) / 3600.0 + 2.0), 1.6) DESC,
+		p.id DESC
 		LIMIT ? OFFSET ?
-	`, limit, offset)
+	`, args...)
 	if err != nil {
 		return nil, err
 	}

@@ -4,7 +4,7 @@
         <a href="/?tab=latest{{if .FeedMode}}&mode={{.FeedMode}}{{end}}" class="btn {{if eq .ActiveTab "latest"}}btn-secondary{{else}}btn-link{{end}} btn-sm">Latest</a>
         {{if .CurrentUser}}
         <a href="/?tab=following{{if .FeedMode}}&mode={{.FeedMode}}{{end}}" class="btn {{if eq .ActiveTab "following"}}btn-secondary{{else}}btn-link{{end}} btn-sm">Following</a>
-        <a href="/?tab=activity" class="btn {{if eq .ActiveTab "activity"}}btn-secondary{{else}}btn-link{{end}} btn-sm">Activity</a>
+        <a href="/?tab=activity{{if .FeedMode}}&mode={{.FeedMode}}{{end}}" class="btn {{if eq .ActiveTab "activity"}}btn-secondary{{else}}btn-link{{end}} btn-sm">Activity</a>
         {{else}}
         <a href="/login" class="btn btn-link btn-sm">Following</a>
         {{end}}

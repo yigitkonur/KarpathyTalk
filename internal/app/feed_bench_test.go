@@ -3,6 +3,7 @@ package app
 import (
 	"fmt"
 	"path/filepath"
+	"sort"
 	"testing"
 	"time"
 )
@@ -77,12 +78,31 @@ func BenchmarkBoostedFeed(b *testing.B) {
 	}
 	tx.Commit()
 
-	b.ResetTimer()
-	for i := 0; i < b.N; i++ {
-		ids, err := app.GetBoostedFeedPostIDs(userID, 50, 0)
-		if err != nil {
-			b.Fatal(err)
+	// Standard Go benchmark (mean ns/op)
+	b.Run("mean", func(b *testing.B) {
+		for i := 0; i < b.N; i++ {
+			ids, err := app.GetBoostedFeedPostIDs(userID, false, 50, 0)
+			if err != nil {
+				b.Fatal(err)
+			}
+			_ = ids
 		}
-		_ = ids
-	}
+	})
+
+	// P95 measurement
+	b.Run("p95", func(b *testing.B) {
+		const samples = 200
+		durations := make([]time.Duration, samples)
+		for i := 0; i < samples; i++ {
+			start := time.Now()
+			_, err := app.GetBoostedFeedPostIDs(userID, false, 50, 0)
+			durations[i] = time.Since(start)
+			if err != nil {
+				b.Fatal(err)
+			}
+		}
+		sort.Slice(durations, func(i, j int) bool { return durations[i] < durations[j] })
+		p95 := durations[int(float64(samples)*0.95)]
+		b.ReportMetric(float64(p95.Microseconds()), "p95-µs")
+	})
 }

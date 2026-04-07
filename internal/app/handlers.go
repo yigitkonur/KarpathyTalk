@@ -110,10 +110,15 @@ func (app *App) handleTimeline(w http.ResponseWriter, r *http.Request) {
 
 		var ids []int64
 		var err error
+		following := activeTab == "following" && uid > 0
 		if mode == "top" {
-			ids, err = app.GetTopFeedPostIDs(pageSize+1, page*pageSize)
+			var followUID int64
+			if following {
+				followUID = uid
+			}
+			ids, err = app.GetTopFeedPostIDs(followUID, pageSize+1, page*pageSize)
 		} else {
-			ids, err = app.GetBoostedFeedPostIDs(uid, pageSize+1, page*pageSize)
+			ids, err = app.GetBoostedFeedPostIDs(uid, following, pageSize+1, page*pageSize)
 		}
 		if err != nil {
 			app.renderStatus(w, r, http.StatusInternalServerError, "Timeline Error", "Failed to load timeline.")
