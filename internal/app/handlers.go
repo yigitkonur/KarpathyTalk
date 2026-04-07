@@ -432,8 +432,6 @@ func (app *App) handleCreatePost(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	app.TagNewPost(postID, content)
-
 	if parentPostID != nil {
 		http.Redirect(w, r, fmt.Sprintf("/posts/%d", *parentPostID), http.StatusFound)
 		return
@@ -750,13 +748,10 @@ func (app *App) handleCreateReply(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	replyPostID, err := app.CreatePost(user.ID, content, contentHTML, &postID, &postRevisionID, nil, nil)
-	if err != nil {
+	if _, err := app.CreatePost(user.ID, content, contentHTML, &postID, &postRevisionID, nil, nil); err != nil {
 		http.Error(w, "Failed to create reply", http.StatusInternalServerError)
 		return
 	}
-
-	app.TagNewPost(replyPostID, content)
 
 	http.Redirect(w, r, redirectURL, http.StatusFound)
 }

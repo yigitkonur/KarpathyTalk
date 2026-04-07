@@ -197,6 +197,9 @@ func (app *App) CreatePost(authorID int64, content, contentHTML string, parentPo
 	if err := tx.Commit(); err != nil {
 		return 0, err
 	}
+
+	app.TagNewPost(postID, content)
+
 	return postID, nil
 }
 

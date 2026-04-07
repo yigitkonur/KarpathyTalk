@@ -185,7 +185,7 @@ func (app *App) TagNewPost(postID int64, content string) {
 	}
 
 	if _, err := tx.Exec(`
-		INSERT OR REPLACE INTO post_classifications
+		INSERT OR IGNORE INTO post_classifications
 			(post_id, quality, positive_signal, confidence, classified_revision_id, classifier_version)
 		VALUES (?, 'average', NULL, 0.0, ?, 'keyword-v1')
 	`, postID, revisionID); err != nil {
