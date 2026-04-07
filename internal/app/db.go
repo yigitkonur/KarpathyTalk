@@ -199,6 +199,7 @@ func (app *App) CreatePost(authorID int64, content, contentHTML string, parentPo
 	}
 
 	app.TagNewPost(postID, content)
+	app.EnqueueClassify(ClassifyJob{PostID: postID, Content: content})
 
 	return postID, nil
 }
@@ -454,6 +455,8 @@ func (app *App) EditPost(postID, authorID int64, content, contentHTML string) (*
 	if err := tx.Commit(); err != nil {
 		return nil, err
 	}
+
+	app.EnqueueClassify(ClassifyJob{PostID: postID, Content: content})
 
 	return &PostRevision{
 		ID:             revisionID,

@@ -53,6 +53,7 @@ Environment variables:
 | `GITHUB_CLIENT_ID` | GitHub OAuth client ID | (required) |
 | `GITHUB_CLIENT_SECRET` | GitHub OAuth client secret | (required) |
 | `BASE_URL` | Public URL of the app | `http://localhost:8080` |
+| `OPENROUTER_API_KEY` | OpenRouter API key for LLM classification | (optional) |
 
 ## Deployment
 

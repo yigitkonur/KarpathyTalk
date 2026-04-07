@@ -2,8 +2,14 @@ package app
 
 import (
 	"database/sql"
+	"fmt"
 	"html/template"
 	"net/http"
+	"os"
+	"sync"
+	"time"
+
+	openai "github.com/sashabaranov/go-openai"
 )
 
 type App struct {
@@ -14,10 +20,17 @@ type App struct {
 	Templates          map[string]*template.Template
 	RateLimiter        *IPRateLimiter
 	Taxonomy           []Topic
+	classifyQueue      chan ClassifyJob
+	llmClient          *openai.Client
+	classifyError      struct {
+		sync.Mutex
+		msg string
+		at  time.Time
+	}
 }
 
 func New(db *sql.DB, githubClientID, githubClientSecret, baseURL string) *App {
-	return &App{
+	app := &App{
 		DB:                 db,
 		GitHubClientID:     githubClientID,
 		GitHubClientSecret: githubClientSecret,
@@ -26,6 +39,14 @@ func New(db *sql.DB, githubClientID, githubClientSecret, baseURL string) *App {
 		RateLimiter:        NewIPRateLimiter(),
 		Taxonomy:           LoadTaxonomy(),
 	}
+
+	if apiKey := os.Getenv("OPENROUTER_API_KEY"); apiKey != "" {
+		app.startClassifier(apiKey)
+	} else {
+		fmt.Fprintf(os.Stderr, "classifier: OPENROUTER_API_KEY not set, LLM classification disabled\n")
+	}
+
+	return app
 }
 
 func (app *App) Handler() http.Handler {
@@ -74,6 +95,9 @@ func (app *App) Handler() http.Handler {
 	// Upload + preview
 	mux.HandleFunc("POST /upload", app.requireAuth(app.handleUpload))
 	mux.HandleFunc("POST /preview", app.requireAuth(app.handlePreview))
+
+	// Admin
+	mux.HandleFunc("GET /admin/classifier/status", app.handleClassifierStatus)
 
 	// Profile + follow
 	mux.HandleFunc("GET /user/{username}/feed.xml", app.handleUserRSS)
